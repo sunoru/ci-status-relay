@@ -11,4 +11,5 @@ jobs:
         uname -a
     secrets: inherit
     permissions:
+      contents: read
       actions: read
