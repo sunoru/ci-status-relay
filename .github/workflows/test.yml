@@ -10,3 +10,5 @@ jobs:
         echo "OS=$RUNNER_OS ARCH=$RUNNER_ARCH"
         uname -a
     secrets: inherit
+    permissions:
+      actions: read
