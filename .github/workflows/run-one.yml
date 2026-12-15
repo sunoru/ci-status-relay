@@ -1,0 +1,84 @@
+name: Run on one OS
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        required: true
+        type: string
+      os:
+        required: true
+        type: string
+      forgejo-url:
+        required: true
+        type: string
+      forgejo-repo:
+        required: true
+        type: string
+      context-prefix:
+        required: true
+        type: string
+    secrets:
+      forgejo_token:
+        required: true
+
+permissions:
+  contents: read
+
+# Explicitly setting this default makes it run with `-eo pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  report-pending:
+    runs-on: ubuntu-latest
+    env: &report-env  #< Shared with report-final
+      FORGEJO_TOKEN: ${{ secrets.forgejo_token }}
+      FORGEJO_URL: ${{ inputs.forgejo-url }}
+      FORGEJO_REPO: ${{ inputs.forgejo-repo }}
+      CONTEXT: ${{ inputs.context-prefix }}/${{ inputs.os }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Report pending to Forgejo
+        run: |
+          jq -n --arg context "$CONTEXT" --arg url "$RUN_URL" \
+            '{state: "pending", context: $context, target_url: $url, description: "Running"}' |
+            curl -sS --fail-with-body -X POST \
+              "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO/statuses/$GITHUB_SHA" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/json" \
+              --data-binary @- |
+            jq -r '"\(.context): \(.status)"'
+
+  run:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: ${{ inputs.run }}
+
+  report-final:
+    needs: [report-pending, run]
+    if: always()  #< Always report
+    runs-on: ubuntu-latest
+    env: *report-env
+    steps:
+      - name: Report result to Forgejo
+        env:
+          RESULT: ${{ needs.run.result }}
+        run: |
+          case "$RESULT" in
+            success)   state=success desc=Passed ;;
+            failure)   state=failure desc=Failed ;;
+            cancelled) state=error   desc=Cancelled ;;
+            *)         state=error   desc="Unknown ($RESULT)" ;;
+          esac
+
+          jq -n --arg state "$state" --arg context "$CONTEXT" --arg url "$RUN_URL" --arg desc "$desc" \
+            '{state: $state, context: $context, target_url: $url, description: $desc}' |
+            curl -sS --fail-with-body -X POST \
+              "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO/statuses/$GITHUB_SHA" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/json" \
+              --data-binary @- |
+            jq -r '"\(.context): \(.status)"'
