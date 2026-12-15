@@ -1,0 +1,12 @@
+on:
+  push:
+    branches: ['**']
+
+jobs:
+  test:
+    uses: ./.github/workflows/run.yml
+    with:
+      run: |
+        echo "OS=$RUNNER_OS ARCH=$RUNNER_ARCH"
+        uname -a
+    secrets: inherit
