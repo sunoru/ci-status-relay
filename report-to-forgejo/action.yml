@@ -1,0 +1,57 @@
+name: Report to Forgejo
+description: A GitHub Action that reports this job's status to a Forgejo commit
+
+inputs:
+  sealed:
+    required: true
+    description: |
+      A sealed token containing the following data (without the backticks):
+      `{github_repository_id, forgejo_url, forgejo_repo, forgejo_token}`
+      It should be encrypted with the public key of the relay server.
+  server:
+    required: false
+    description: Address to the relay server.
+    default: https://ci-status-relay.sunoru.com
+  result:
+    required: false
+    description: Result to report. Empty means pending.
+  context:
+    required: false
+    description: Context of the report. It defaults to `github/<job>/<os>-<arch>`, e.g. github/test/linux-x64
+
+runs:
+  using: composite
+  steps:
+    - shell: bash  #< This sets -eo pipefail
+      env:
+        SEALED: ${{ inputs.sealed }}
+        SERVER: ${{ inputs.server }}
+        RESULT: ${{ inputs.result }}
+        CONTEXT: ${{ inputs.context }}
+      run: |
+        context=${CONTEXT:-github/$GITHUB_JOB/$(tr '[:upper:]' '[:lower:]' <<<"$RUNNER_OS-$RUNNER_ARCH")}
+
+        case "$RESULT" in
+          '')        state=pending desc=Running ;;
+          success)   state=success desc=Passed ;;
+          failure)   state=failure desc=Failed ;;
+          cancelled) state=error   desc=Cancelled ;;
+          *)         state=error   desc="Unknown ($RESULT)" ;;
+        esac
+
+        if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
+          echo "::error::No OIDC token. Add 'permissions: id-token: write' to the job."
+          exit 1
+        fi
+        jwt=$(curl -sS --fail-with-body \
+          -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ci-status-relay" | jq -er .value)
+        echo "::add-mask::$jwt"
+
+        jq -n --arg sealed "$SEALED" --arg state "$state" --arg context "$context" --arg desc "$desc" \
+          '{sealed: $sealed, state: $state, context: $context, description: $desc}' |
+          curl -sS --fail-with-body --retry 3 -X POST "${SERVER%/}/status" \
+            -H "Authorization: Bearer $jwt" \
+            -H "Content-Type: application/json" \
+            --data-binary @-
+        echo "$context: $state"
