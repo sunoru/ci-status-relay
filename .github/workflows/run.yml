@@ -1,4 +1,4 @@
-name: Run on GitHub Actions
+name: Relay the GitHub Actions
 
 on:
   workflow_call:
@@ -29,8 +29,7 @@ permissions:
   contents: read
 
 jobs:
-  run:
-    name: run (${{ matrix.os }})
+  relay:
     strategy:
       matrix:
         os: ${{ fromJson(inputs.os) }}

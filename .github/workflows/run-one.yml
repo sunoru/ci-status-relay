@@ -32,6 +32,7 @@ defaults:
 
 jobs:
   report-pending:
+    name: pending (${{ inputs.os }})
     runs-on: ubuntu-latest
     env: &report-env  #< Shared with report-final
       FORGEJO_TOKEN: ${{ secrets.forgejo_token }}
@@ -52,12 +53,14 @@ jobs:
             jq -r '"\(.context): \(.status)"'
 
   run:
+    name: ${{ inputs.os }}
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
       - run: ${{ inputs.run }}
 
   report-final:
+    name: report (${{ inputs.os }})
     needs: [report-pending, run]
     if: always()  #< Always report
     runs-on: ubuntu-latest
