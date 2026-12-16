@@ -30,6 +30,7 @@ permissions:
 
 jobs:
   relay:
+    name: relay
     strategy:
       matrix:
         os: ${{ fromJson(inputs.os) }}
