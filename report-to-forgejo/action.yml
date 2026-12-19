@@ -15,9 +15,9 @@ inputs:
   result:
     required: false
     description: Result to report. Empty means pending.
-  context:
+  name:
     required: false
-    description: Context of the report. It defaults to `github/<job>/<os>-<arch>`, e.g. github/test/linux-x64
+    description: Name of the report. It defaults to `<job>/<os>-<arch>`, e.g. test/linux-x64
 
 runs:
   using: composite
@@ -27,9 +27,10 @@ runs:
         SEALED: ${{ inputs.sealed }}
         SERVER: ${{ inputs.server }}
         RESULT: ${{ inputs.result }}
-        CONTEXT: ${{ inputs.context }}
+        NAME: ${{ inputs.name }}
       run: |
-        context=${CONTEXT:-github/$GITHUB_JOB/$(tr '[:upper:]' '[:lower:]' <<<"$RUNNER_OS-$RUNNER_ARCH")}
+        name=${NAME:-$GITHUB_JOB/$(tr '[:upper:]' '[:lower:]' <<<"$RUNNER_OS-$RUNNER_ARCH")}
+        context=github/$name
 
         case "$RESULT" in
           '')        state=pending desc=Running ;;

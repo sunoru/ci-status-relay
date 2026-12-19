@@ -1,2 +1,7 @@
 *.swp
 tmp/
+
+
+# Added by cargo
+
+/target
