@@ -1,7 +1,6 @@
 *.swp
 tmp/
 
-
-# Added by cargo
-
 /target
+
+keys.txt
