@@ -1,4 +1,9 @@
-use std::{fs::File, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    fs::File,
+    io::{IsTerminal, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use crossterm::style::Stylize;
 use inquire::Confirm;
@@ -6,10 +11,10 @@ use secrecy::ExposeSecret;
 
 pub(crate) fn keygen(keys_file: &Path) -> anyhow::Result<()> {
     let abort = move || {
-        println!("{} Aborted.", "✗".red().bold());
+        eprintln!("{} Aborted.", "✗".red().bold());
         std::process::exit(1);
     };
-    println!(
+    eprintln!(
         "{} Generating a key pair in {}…",
         "·".blue().bold(),
         keys_file.to_string_lossy().blue()
@@ -47,7 +52,11 @@ pub(crate) fn keygen(keys_file: &Path) -> anyhow::Result<()> {
     writeln!(&mut file, "# public key: {}", recipient)?;
     writeln!(&mut file, "{}", secret.expose_secret())?;
 
-    println!("{} Done.", "✔".green().bold());
+    if std::io::stdin().is_terminal() {
+        print!("Public key: ")
+    }
+    println!("{}", recipient);
+    eprintln!("{} Done.", "✔".green().bold());
 
     Ok(())
 }

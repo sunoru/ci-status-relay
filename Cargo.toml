@@ -6,9 +6,17 @@ edition = "2024"
 [dependencies]
 age = { version = "0.13.0", default-features = false }
 anyhow = "1.0.105"
+axum = "0.8.9"
+base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 inquire = "0.9.5"
 jiff = "1.1.1"
-secrecy = "0.10.3"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+regex = "1.13.2"
+secrecy = { version = "0.10.3", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1.45"
+url = { version = "2.5.9", features = ["serde"] }

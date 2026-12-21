@@ -1,10 +1,20 @@
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use crossterm::style::Stylize;
+
+use crate::state::AppState;
 
 mod keygen;
+pub(crate) mod error;
+pub(crate) mod routes;
+pub(crate) mod sealed;
+pub(crate) mod state;
 
-#[derive(Parser, Debug)]
+#[derive(Debug, Parser)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -15,17 +25,30 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    Serve,
+    Serve(ServeArgs),
     Keygen,
-    Seal,
+}
+
+#[derive(Debug, Args)]
+struct ServeArgs {
+    #[arg(long, short = 'b', default_value = "127.0.0.1:9774")]
+    listen: String,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Serve => todo!(),
+        Commands::Serve(args) => serve(&cli.keys_file, args).await,
         Commands::Keygen => keygen::keygen(&cli.keys_file),
-        Commands::Seal => todo!(),
     }
+}
+
+async fn serve(keys_file: &Path, args: ServeArgs) -> anyhow::Result<()> {
+    let state = Arc::new(AppState::parse_file(keys_file)?);
+    let router = routes::build_router(state);
+    let listener = tokio::net::TcpListener::bind(&args.listen).await?;
+    println!("{} Server started on http://{}", "✔".green().bold(), &args.listen);
+    axum::serve(listener, router).await?;
+    Ok(())
 }

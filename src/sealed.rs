@@ -1,0 +1,169 @@
+use std::{num::ParseIntError, sync::LazyLock};
+
+use age::pq::{Identity, Recipient};
+use base64::prelude::*;
+use regex::Regex;
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppResult;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Version {
+    V1,
+}
+
+const CURRENT_VERSION: Version = Version::V1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct GithubRepoId(u64);
+
+impl TryFrom<String> for GithubRepoId {
+    type Error = ParseIntError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let v = value.parse()?;
+        Ok(Self(v))
+    }
+}
+
+impl From<GithubRepoId> for String {
+    fn from(value: GithubRepoId) -> Self {
+        value.0.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct ForgejoUrl(url::Url);
+
+impl TryFrom<String> for ForgejoUrl {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let url: url::Url = value.parse().map_err(|e: url::ParseError| e.to_string())?;
+        if url.scheme() != "https"
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("shuold be a https URL to a forgejo instance".to_owned());
+        }
+        Ok(Self(url))
+    }
+}
+
+impl From<ForgejoUrl> for String {
+    fn from(value: ForgejoUrl) -> Self {
+        value.0.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct ForgejoRepo {
+    owner: String,
+    name: String,
+}
+
+impl TryFrom<String> for ForgejoRepo {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let Some((owner, name)) = value.split_once('/') else {
+            return Err("should have a `/`");
+        };
+        static RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_\.-]+$").expect("valid regex"));
+        if !RE.is_match(owner) || !RE.is_match(name) {
+            return Err("invalid owner or repo name");
+        }
+        Ok(Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl From<ForgejoRepo> for String {
+    fn from(value: ForgejoRepo) -> Self {
+        format!("{}/{}", value.owner, value.name)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "String")]
+struct ForgejoToken(SecretString);
+
+const TOKEN_MAX_LEN: usize = 256;
+
+impl TryFrom<String> for ForgejoToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = value.trim();
+        if value.is_empty()
+            || value.len() > TOKEN_MAX_LEN
+            || !value.chars().all(|c| c.is_ascii_graphic())
+        {
+            return Err("invalid token");
+        }
+        Ok(Self(value.into()))
+    }
+}
+
+impl Serialize for ForgejoToken {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.expose_secret().serialize(serializer)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SealedTarget {
+    github_repository_id: GithubRepoId,
+    forgejo_url: ForgejoUrl,
+    forgejo_repo: ForgejoRepo,
+    forgejo_token: ForgejoToken,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SealedPayload {
+    version: Version,
+    #[serde(flatten)]
+    target: SealedTarget,
+}
+
+impl SealedPayload {
+    pub(crate) fn new(target: SealedTarget) -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            target,
+        }
+    }
+
+    /// Seals self into a base64-encoded String
+    ///
+    /// All errors are internal.
+    pub(crate) fn seal(self, recipient: &Recipient) -> anyhow::Result<String> {
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))?;
+        let mut output = Vec::new();
+        let mut writer = encryptor.wrap_output(&mut output)?;
+        serde_json::to_writer(&mut writer, &self)?;
+        writer.finish()?;
+        let sealed = BASE64_STANDARD.encode(output);
+        Ok(sealed)
+    }
+
+    #[expect(unused)]
+    pub(crate) fn parse_encoded(sealed: String, identities: Vec<Identity>) -> AppResult<Self> {
+        todo!()
+    }
+}

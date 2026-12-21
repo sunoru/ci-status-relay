@@ -1,0 +1,10 @@
+[jobs.clippy]
+command = ["cargo", "clippy"]
+
+[jobs.serve]
+command = ["cargo", "run", "--", "serve"]
+need_stdout = true
+background = false
+scroll_anchor = "last"
+on_change_strategy = "kill_then_restart"
+kill = ["kill", "-s", "INT"]
