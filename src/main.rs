@@ -8,8 +8,8 @@ use crossterm::style::Stylize;
 
 use crate::state::AppState;
 
-mod keygen;
 pub(crate) mod error;
+mod keygen;
 pub(crate) mod routes;
 pub(crate) mod sealed;
 pub(crate) mod state;
@@ -48,7 +48,11 @@ async fn serve(keys_file: &Path, args: ServeArgs) -> anyhow::Result<()> {
     let state = Arc::new(AppState::parse_file(keys_file)?);
     let router = routes::build_router(state);
     let listener = tokio::net::TcpListener::bind(&args.listen).await?;
-    println!("{} Server started on http://{}", "✔".green().bold(), &args.listen);
+    println!(
+        "{} Server started on http://{}",
+        "✔".green().bold(),
+        args.listen
+    );
     axum::serve(listener, router).await?;
     Ok(())
 }
