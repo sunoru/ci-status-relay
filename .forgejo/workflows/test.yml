@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: https://github.com/Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
