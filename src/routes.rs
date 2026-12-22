@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_auth::AuthBearer;
+use tracing::debug;
 
 use crate::{
     error::{AppError, AppResult},
@@ -35,7 +36,10 @@ async fn relay(
     let claims = state
         .github_oidc_verifier()
         .verify(&jwt_token)
-        .map_err(|_| AppError::Unauthorized("invalid token".to_owned()))?;
+        .map_err(|e| {
+            debug!("JWT verification failed: {e}");
+            AppError::Unauthorized("invalid token".to_owned())
+        })?;
     crate::relay::relay(payload, claims, state.identities()).await?;
     Ok("OK")
 }

@@ -40,6 +40,8 @@ struct ServeArgs {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt::init();
+
     let cli = Cli::parse();
     match cli.command {
         Commands::Serve(args) => serve(&cli.keys_file, args).await,

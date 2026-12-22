@@ -51,7 +51,7 @@ impl TryFrom<String> for ForgejoUrl {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err("shuold be a https URL to a forgejo instance".to_owned());
+            return Err("should be a https URL to a forgejo instance".to_owned());
         }
         Ok(Self(url))
     }
@@ -70,6 +70,17 @@ struct ForgejoRepo {
     name: String,
 }
 
+fn check_repo(owner: &str, name: &str) -> bool {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_\.-]+$").expect("valid regex"));
+    for x in [owner, name] {
+        if x == "." || x == ".." || !RE.is_match(x) {
+            return false;
+        }
+    }
+    true
+}
+
 impl TryFrom<String> for ForgejoRepo {
     type Error = &'static str;
 
@@ -77,9 +88,7 @@ impl TryFrom<String> for ForgejoRepo {
         let Some((owner, name)) = value.split_once('/') else {
             return Err("should have a `/`");
         };
-        static RE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_\.-]+$").expect("valid regex"));
-        if !RE.is_match(owner) || !RE.is_match(name) {
+        if !check_repo(owner, name) {
             return Err("invalid owner or repo name");
         }
         Ok(Self {
@@ -179,17 +188,26 @@ impl SealedPayload {
 impl SealedTarget {
     pub(crate) fn verify(&self, github_repository_id: &str) -> AppResult<()> {
         // The only verification is making sure the github repo ID matches the requested one.
-        if github_repository_id.parse() == Ok(self.github_repository_id.0) {
+        if github_repository_id.parse() != Ok(self.github_repository_id.0) {
             return Err(AppError::BadRequest("invalid repository ID".to_owned()));
         }
         Ok(())
     }
 
     pub(crate) fn forgejo_status_api(&self, commit_sha: &str) -> String {
-        format!(
-            "{}/api/v1/repos/{}/statuses/{}",
-            self.forgejo_url.0, self.forgejo_repo, commit_sha
-        )
+        let mut url = self.forgejo_url.0.clone();
+        url.path_segments_mut()
+            .expect("valid URL")
+            .pop_if_empty()
+            .extend([
+                "api",
+                "v1",
+                "repos",
+                &self.forgejo_repo.to_string(),
+                "statuses",
+                commit_sha,
+            ]);
+        url.to_string()
     }
     pub(crate) fn forgejo_token(&self) -> &str {
         self.forgejo_token.0.expose_secret()

@@ -52,7 +52,7 @@ pub(crate) fn keygen(keys_file: &Path) -> anyhow::Result<()> {
     writeln!(&mut file, "# public key: {}", recipient)?;
     writeln!(&mut file, "{}", secret.expose_secret())?;
 
-    if std::io::stdin().is_terminal() {
+    if std::io::stdout().is_terminal() {
         print!("Public key: ")
     }
     println!("{}", recipient);

@@ -35,7 +35,9 @@ impl AppState {
 
     pub(crate) async fn init(keys_file: &Path) -> anyhow::Result<Self> {
         if !keys_file.exists() {
-            todo!()
+            return Err(anyhow!(
+                "Keys file doesn't exist - please run `ci-status-relay keygen` first."
+            ));
         }
         let file = File::open(keys_file)?;
         let mut identities = Vec::new();

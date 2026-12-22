@@ -18,9 +18,9 @@ pub(crate) struct OidcVerifier {
 }
 
 const JWT_ALGORITHM: Algorithm = Algorithm::RS256;
-const JWT_ISSUER: &'static str = "https://token.actions.githubusercontent.com";
-const JWT_AUDIENCE: &'static str = "ci-status-relay";
-const JWT_REQUIRED_SPEC_CLAIMS: [&'static str; 3] = ["aud", "iss", "exp"];
+const JWT_ISSUER: &str = "https://token.actions.githubusercontent.com";
+const JWT_AUDIENCE: &str = "ci-status-relay";
+const JWT_REQUIRED_SPEC_CLAIMS: [&str; 3] = ["aud", "iss", "exp"];
 const JWT_LEEWAY: u64 = 60; // 1 min
 
 fn jwt_validation() -> Validation {
@@ -32,7 +32,7 @@ fn jwt_validation() -> Validation {
     v
 }
 
-const JWKS_URL: &'static str = "https://token.actions.githubusercontent.com/.well-known/jwks";
+const JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
 
 async fn fetch_jwks(client: &reqwest::Client) -> Result<JwkSet, reqwest::Error> {
     client
@@ -77,7 +77,7 @@ impl OidcClaims {
 
     pub(crate) fn run_url(&self) -> String {
         format!(
-            "https://github.com/{}/actions/runs/{}/attemps/{}",
+            "https://github.com/{}/actions/runs/{}/attempts/{}",
             self.repository, self.run_id, self.run_attempt
         )
     }
