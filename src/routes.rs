@@ -5,9 +5,11 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     routing::{get, post},
 };
+use axum_auth::AuthBearer;
 
 use crate::{
-    error::AppResult,
+    error::{AppError, AppResult},
+    relay::RelayPayload,
     sealed::{SealedPayload, SealedTarget},
     state::AppState,
 };
@@ -26,11 +28,16 @@ async fn home() -> &'static str {
 }
 
 async fn relay(
-    State(_state): State<Arc<AppState>>,
-    Json(_target): Json<String>,
+    State(state): State<Arc<AppState>>,
+    AuthBearer(jwt_token): AuthBearer,
+    Json(payload): Json<RelayPayload>,
 ) -> AppResult<&'static str> {
-    todo!();
-    // Ok("OK")
+    let claims = state
+        .github_oidc_verifier()
+        .verify(&jwt_token)
+        .map_err(|_| AppError::Unauthorized("invalid token".to_owned()))?;
+    crate::relay::relay(payload, claims, state.identities()).await?;
+    Ok("OK")
 }
 
 async fn seal(

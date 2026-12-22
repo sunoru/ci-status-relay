@@ -51,7 +51,7 @@ runs:
 
         jq -n --arg sealed "$SEALED" --arg state "$state" --arg context "$context" --arg desc "$desc" \
           '{sealed: $sealed, state: $state, context: $context, description: $desc}' |
-          curl -sS --fail-with-body --retry 3 -X POST "${SERVER%/}/status" \
+          curl -sS --fail-with-body --retry 3 -X POST "${SERVER%/}/" \
             -H "Authorization: Bearer $jwt" \
             -H "Content-Type: application/json" \
             --data-binary @-

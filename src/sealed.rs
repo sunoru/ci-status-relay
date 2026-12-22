@@ -6,7 +6,7 @@ use regex::Regex;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,9 +89,15 @@ impl TryFrom<String> for ForgejoRepo {
     }
 }
 
+impl std::fmt::Display for ForgejoRepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
 impl From<ForgejoRepo> for String {
     fn from(value: ForgejoRepo) -> Self {
-        format!("{}/{}", value.owner, value.name)
+        value.to_string()
     }
 }
 
@@ -137,7 +143,7 @@ pub(crate) struct SealedTarget {
 pub(crate) struct SealedPayload {
     version: Version,
     #[serde(flatten)]
-    target: SealedTarget,
+    pub(crate) target: SealedTarget,
 }
 
 impl SealedPayload {
@@ -162,8 +168,30 @@ impl SealedPayload {
         Ok(sealed)
     }
 
-    #[expect(unused)]
-    pub(crate) fn parse_encoded(sealed: String, identities: Vec<Identity>) -> AppResult<Self> {
-        todo!()
+    pub(crate) fn parse_encoded(sealed: String, identities: &[Identity]) -> anyhow::Result<Self> {
+        let input = BASE64_STANDARD.decode(sealed)?;
+        let decryptor = age::Decryptor::new(&input[..])?;
+        let reader = decryptor.decrypt(identities.iter().map(|id| id as &dyn age::Identity))?;
+        Ok(serde_json::from_reader(reader)?)
+    }
+}
+
+impl SealedTarget {
+    pub(crate) fn verify(&self, github_repository_id: &str) -> AppResult<()> {
+        // The only verification is making sure the github repo ID matches the requested one.
+        if github_repository_id.parse() == Ok(self.github_repository_id.0) {
+            return Err(AppError::BadRequest("invalid repository ID".to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn forgejo_status_api(&self, commit_sha: &str) -> String {
+        format!(
+            "{}/api/v1/repos/{}/statuses/{}",
+            self.forgejo_url.0, self.forgejo_repo, commit_sha
+        )
+    }
+    pub(crate) fn forgejo_token(&self) -> &str {
+        self.forgejo_token.0.expose_secret()
     }
 }
