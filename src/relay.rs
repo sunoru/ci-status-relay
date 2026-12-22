@@ -22,7 +22,7 @@ enum ForgejoCommitStatus {
 }
 
 const REQUIRED_CONTEXT_PREFIX: &str = "github/";
-const MAX_CONTEXT_LENGTH: usize = 32;
+const MAX_CONTEXT_LENGTH: usize = 255;
 const MAX_DESCRIPTION_LENGTH: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,7 +93,7 @@ pub(crate) async fn relay(
     claims: github::OidcClaims,
     identities: &[Identity],
 ) -> AppResult<()> {
-    let sealed = SealedPayload::parse_encoded(payload.sealed, identities)
+    let sealed = SealedPayload::parse(payload.sealed, identities)
         .map_err(|_| AppError::BadRequest("invalid sealed".to_owned()))?
         .target;
     sealed.verify(claims.repository_id())?;
@@ -116,7 +116,12 @@ pub(crate) async fn relay(
         .map_err(anyhow::Error::from)?
         .error_for_status()
         .map_err(|e| match e.status().expect("has status code") {
-            StatusCode::BAD_REQUEST => AppError::Unauthorized("invalid token".to_owned()),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                AppError::BadRequest("forgejo rejected the token".to_owned())
+            }
+            StatusCode::NOT_FOUND => {
+                AppError::BadRequest("forgejo repo or commit not found".to_owned())
+            }
             _ => AppError::BadGateway(e.to_string()),
         })?;
 

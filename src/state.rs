@@ -43,7 +43,8 @@ impl AppState {
         let mut identities = Vec::new();
         for line in BufReader::new(file).lines() {
             let line = line?;
-            if line.trim_start().starts_with("#") {
+            let line = line.trim_start();
+            if line.starts_with("#") || line.is_empty() {
                 continue;
             }
             identities.push(line.parse::<Identity>().map_err(|err| anyhow!("{}", err))?);
