@@ -251,6 +251,7 @@ mod tests {
             (StatusCode::UNAUTHORIZED, StatusCode::BAD_REQUEST),
             (StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST),
             (StatusCode::INTERNAL_SERVER_ERROR, StatusCode::BAD_GATEWAY),
+            (StatusCode::FOUND, StatusCode::BAD_REQUEST),
         ] {
             let (status, received) = seal_and_relay(jwt.clone(), &issuer, forgejo_status).await;
             assert_eq!(status, expected_status, "forgejo returned {forgejo_status}");

@@ -107,7 +107,7 @@ pub(crate) async fn relay(
         state: payload.state,
         target_url: github_run_url,
     };
-    http_client
+    let response = http_client
         .post(forgejo_status_api)
         .bearer_auth(sealed.forgejo_token())
         .json(&body)
@@ -124,6 +124,10 @@ pub(crate) async fn relay(
             }
             _ => AppError::BadGateway(e.to_string()),
         })?;
+    // Cover for 3xx codes
+    if !response.status().is_success() {
+        return Err(AppError::BadRequest("invalid forgejo instance".to_owned()));
+    }
 
     Ok(())
 }

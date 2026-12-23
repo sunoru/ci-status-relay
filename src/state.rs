@@ -7,8 +7,9 @@ use std::{
 
 use age::pq::{Identity, Recipient};
 use anyhow::anyhow;
+use reqwest::redirect;
 
-use crate::github;
+use crate::{dns::PublicResolver, github};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -55,7 +56,12 @@ impl AppState {
             }
             identities.push(line.parse::<Identity>().map_err(|err| anyhow!("{}", err))?);
         }
-        let http_client = reqwest::Client::builder().timeout(FETCH_TIMEOUT).build()?;
+        let http_client = reqwest::Client::builder()
+            .timeout(FETCH_TIMEOUT)
+            .redirect(redirect::Policy::none())
+            .no_proxy()
+            .dns_resolver(PublicResolver)
+            .build()?;
         let github_oidc_verifier = github::OidcVerifier::from_github(&http_client).await?;
         Self::new(identities, http_client, github_oidc_verifier)
     }

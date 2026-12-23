@@ -45,7 +45,7 @@ impl TryFrom<String> for ForgejoUrl {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let url: url::Url = value.parse().map_err(|e: url::ParseError| e.to_string())?;
         if url.scheme() != "https"
-            || url.host().is_none()
+            || url.domain().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -252,6 +252,9 @@ pub(crate) mod tests {
     #[test]
     fn serde_invalid() {
         for (key, value) in [
+            ("forgejo_url", "https://127.0.0.1"),
+            ("forgejo_url", "https://20070128"),
+            ("forgejo_url", "https://[::1]"),
             ("forgejo_url", "http://codeberg.org"),
             ("forgejo_url", "https://codeberg.org/?query=123"),
             ("forgejo_repo", "../repo"),

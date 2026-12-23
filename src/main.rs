@@ -8,6 +8,7 @@ use crossterm::style::Stylize;
 
 use crate::state::AppState;
 
+pub(crate) mod dns;
 pub(crate) mod error;
 pub(crate) mod github;
 mod keygen;

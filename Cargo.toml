@@ -12,6 +12,7 @@ base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 inquire = "0.9.5"
+ip_network = "0.4.1"
 jiff = "1.1.1"
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 regex = "1.13.2"
