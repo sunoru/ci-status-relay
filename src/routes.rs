@@ -38,7 +38,7 @@ async fn relay(
         .verify(&jwt_token)
         .await
         .map_err(|e| {
-            debug!("JWT verification failed: {e}");
+            debug!("JWT verification failed: {e:#}");
             AppError::Unauthorized("invalid token".to_owned())
         })?;
     crate::relay::relay(payload, claims, state.identities(), state.http_client()).await?;
