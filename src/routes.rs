@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -6,6 +6,8 @@ use axum::{
     routing::{get, post},
 };
 use axum_auth::AuthBearer;
+use reqwest::StatusCode;
+use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 use tracing::debug;
 
 use crate::{
@@ -15,12 +17,19 @@ use crate::{
     state::AppState,
 };
 
+const BODY_LIMIT: usize = 16 * 1024; // 16 KiB
+const TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
         .route("/", get(home).post(relay))
         .route("/seal", post(seal))
         .route("/recipient", get(get_recipient))
-        .layer(DefaultBodyLimit::max(16 * 1024)) // 16 KiB
+        .layer(DefaultBodyLimit::max(BODY_LIMIT)) // 16 KiB
+        .layer((
+            TraceLayer::new_for_http(),
+            TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, TIMEOUT),
+        ))
         .with_state(state)
 }
 

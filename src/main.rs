@@ -5,6 +5,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand};
 use crossterm::style::Stylize;
+use tokio::signal;
 
 use crate::state::AppState;
 
@@ -58,6 +59,32 @@ async fn serve(keys_file: &Path, args: ServeArgs) -> anyhow::Result<()> {
         "✔".green().bold(),
         args.listen
     );
-    axum::serve(listener, router).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
