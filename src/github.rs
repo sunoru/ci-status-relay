@@ -127,16 +127,6 @@ pub(crate) mod tests {
     }
 
     impl OidcClaims {
-        pub(crate) fn mock() -> Self {
-            Self {
-                sha: MOCK_COMMIT_SHA.to_owned(),
-                repository: MOCK_REPO.to_owned(),
-                repository_id: MOCK_REPO_ID.to_string(),
-                run_id: "123".to_owned(),
-                run_attempt: "1".to_owned(),
-            }
-        }
-
         pub(crate) fn mock_json() -> serde_json::Value {
             json!({
                 "iss": JWT_ISSUER,

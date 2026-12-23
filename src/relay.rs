@@ -11,7 +11,7 @@ use crate::{
 // https://codeberg.org/api/swagger#/repository/repoCreateStatus
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ForgejoCommitStatusState {
+enum ForgejoCommitStatusState {
     Pending,
     Success,
     Error,
@@ -81,7 +81,7 @@ pub(crate) struct RelayPayload {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ForgejoRepoCreateStatus {
+struct ForgejoRepoCreateStatus {
     context: String,
     description: String,
     state: ForgejoCommitStatusState,
@@ -126,37 +126,4 @@ pub(crate) async fn relay(
         })?;
 
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use crate::github::OidcClaims;
-
-    use super::*;
-
-    const MOCK_RELAY_CONTEXT: &str = "github/ubuntu-latest/linux-x64";
-    const MOCK_RELAY_DESCRIPTION: &str = "description";
-
-    impl RelayPayload {
-        pub(crate) fn mock(sealed: String, state: ForgejoCommitStatusState) -> Self {
-            Self {
-                sealed,
-                state,
-                context: RelayContext(MOCK_RELAY_CONTEXT.to_owned()),
-                description: RelayDescription(MOCK_RELAY_DESCRIPTION.to_owned()),
-            }
-        }
-    }
-
-    impl ForgejoRepoCreateStatus {
-        pub(crate) fn mock(state: ForgejoCommitStatusState) -> Self {
-            let claims = OidcClaims::mock();
-            Self {
-                state,
-                context: MOCK_RELAY_CONTEXT.to_owned(),
-                description: MOCK_RELAY_DESCRIPTION.to_owned(),
-                target_url: claims.run_url(),
-            }
-        }
-    }
 }

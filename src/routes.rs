@@ -69,7 +69,7 @@ mod tests {
     use axum_auth::AuthBearer;
     use http_body_util::BodyExt;
     use reqwest::{StatusCode, header};
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use crate::{
@@ -77,13 +77,14 @@ mod tests {
             OidcClaims,
             tests::{MOCK_COMMIT_SHA, MOCK_KID, MOCK_REPO, TestIssuer},
         },
-        relay::{ForgejoCommitStatusState, ForgejoRepoCreateStatus, RelayPayload},
         routes::build_router,
         sealed::{SealedTarget, tests::MOCK_FORGEJO_TOKEN},
         state::AppState,
     };
 
     const MOCK_FORGEJO_HOST: &str = "forgejo.test.local";
+    const MOCK_RELAY_CONTEXT: &str = "github/ubuntu-latest/linux-x64";
+    const MOCK_RELAY_DESCRIPTION: &str = "description";
 
     #[derive(Debug, PartialEq)]
     struct ReceivedRequest {
@@ -138,7 +139,7 @@ mod tests {
         router: &axum::Router,
         uri: &str,
         token: &str,
-        body: &Value,
+        body: Value,
     ) -> (StatusCode, String) {
         let request = Request::builder()
             .method("POST")
@@ -177,19 +178,23 @@ mod tests {
             &router,
             "/seal",
             "",
-            &serde_json::to_value(target).expect("serializable"),
+            serde_json::to_value(target).expect("serializable"),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(!sealed.is_empty());
 
         // Relay
-        let relay_payload = RelayPayload::mock(sealed, ForgejoCommitStatusState::Success);
         let (status, _) = post(
             &router,
             "/",
             &jwt,
-            &serde_json::to_value(relay_payload).expect("serializable"),
+            json!({
+                "sealed": sealed,
+                "state": "success",
+                "context": MOCK_RELAY_CONTEXT,
+                "description": MOCK_RELAY_DESCRIPTION,
+            }),
         )
         .await;
 
@@ -207,10 +212,12 @@ mod tests {
         let r = ReceivedRequest {
             path: format!("/api/v1/repos/{MOCK_REPO}/statuses/{MOCK_COMMIT_SHA}"),
             token: MOCK_FORGEJO_TOKEN.to_owned(),
-            body: serde_json::to_value(ForgejoRepoCreateStatus::mock(
-                ForgejoCommitStatusState::Success,
-            ))
-            .expect("serializable"),
+            body: json!({
+                "state": "success",
+                "context": MOCK_RELAY_CONTEXT,
+                "description": MOCK_RELAY_DESCRIPTION,
+                "target_url": "https://github.com/sunoru/ci-status-relay/actions/runs/123/attempts/1",
+            }),
         };
         assert_eq!(received.as_slice(), [r]);
     }
