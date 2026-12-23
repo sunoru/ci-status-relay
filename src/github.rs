@@ -86,3 +86,127 @@ impl OidcClaims {
         &self.sha
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::fmt::Debug;
+
+    use crate::sealed::tests::MOCK_REPO_ID;
+
+    use super::*;
+
+    use jsonwebtoken::{EncodingKey, Header, jwk::Jwk};
+    use serde_json::json;
+
+    const MOCK_KID: &str = "testkid";
+
+    struct TestIssuer {
+        key: EncodingKey,
+    }
+
+    impl TestIssuer {
+        pub(crate) fn new() -> Self {
+            let pem = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
+                .expect("generated")
+                .serialize_pem();
+            Self {
+                key: EncodingKey::from_rsa_pem(pem.as_bytes()).expect("valid pem"),
+            }
+        }
+
+        pub(crate) fn verifier(&self) -> OidcVerifier {
+            let mut jwk = Jwk::from_encoding_key(&self.key, JWT_ALGORITHM).expect("valid key");
+            jwk.common.key_id = Some(MOCK_KID.to_owned());
+            OidcVerifier::new(JwkSet { keys: vec![jwk] })
+        }
+
+        pub(crate) fn sign(&self, kid: &str, claims: &serde_json::Value) -> String {
+            let mut header = Header::new(JWT_ALGORITHM);
+            header.kid = Some(kid.to_owned());
+            jsonwebtoken::encode(&header, claims, &self.key).expect("signed")
+        }
+    }
+
+    pub(crate) fn mock_claims() -> serde_json::Value {
+        json!({
+            "iss": JWT_ISSUER,
+            "aud": JWT_AUDIENCE,
+            "exp": jsonwebtoken::get_current_timestamp() + 300,
+            "sha": "abc",
+            "repository": "sunoru/ci-status-relay",
+            "repository_id": &MOCK_REPO_ID.to_string(),
+            "run_id": "123",
+            "run_attempt": "1",
+        })
+    }
+
+    fn verify_claims(
+        issuer: &TestIssuer,
+        claims_value: serde_json::Value,
+    ) -> anyhow::Result<OidcClaims> {
+        let jwt = issuer.sign(MOCK_KID, &claims_value);
+        issuer.verifier().verify(&jwt)
+    }
+
+    #[test]
+    fn verify() {
+        let issuer = TestIssuer::new();
+        let claims = verify_claims(&issuer, mock_claims()).expect("verify");
+        assert_eq!(claims.repository_id(), MOCK_REPO_ID.to_string());
+        assert_eq!(
+            claims.run_url(),
+            "https://github.com/sunoru/ci-status-relay/actions/runs/123/attempts/1"
+        );
+        assert_eq!(claims.sha(), "abc");
+    }
+
+    fn check_invalid_claims<T: Debug + Serialize + ?Sized>(
+        issuer: &TestIssuer,
+        key: &str,
+        value: &T,
+    ) {
+        let mut claims_json = mock_claims();
+        let v = claims_json
+            .as_object_mut()
+            .expect("is an object")
+            .get_mut(key)
+            .expect("key exists");
+        *v = serde_json::to_value(value).expect("serializable");
+        assert!(
+            verify_claims(issuer, claims_json).is_err(),
+            "{key} = {value:?} should be invalid"
+        )
+    }
+
+    #[test]
+    fn verify_invalid() {
+        let issuer = TestIssuer::new();
+
+        for (key, value) in [
+            ("iss", "https://other-issuer.com"),
+            ("aud", "other-audience"),
+        ] {
+            check_invalid_claims(&issuer, key, value);
+        }
+        check_invalid_claims(&issuer, "exp", &serde_json::Value::Null);
+        check_invalid_claims(
+            &issuer,
+            "exp",
+            &(jsonwebtoken::get_current_timestamp() - 100),
+        );
+    }
+
+    #[test]
+    fn wrong_signature_or_kid() {
+        let issuer1 = TestIssuer::new();
+        let issuer2 = TestIssuer::new();
+        let claims = mock_claims();
+        let jwt = issuer2.sign(MOCK_KID, &claims);
+        assert!(
+            issuer1.verifier().verify(&jwt).is_err(),
+            "not signed by self"
+        );
+        let jwt = issuer1.sign("other-kid", &claims);
+        assert!(issuer1.verifier().verify(&jwt).is_err(), "unknown kid");
+    }
+}

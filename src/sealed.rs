@@ -220,10 +220,10 @@ impl SealedTarget {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const MOCK_REPO_ID: u64 = 1495868023;
+    pub(crate) const MOCK_REPO_ID: u64 = 1495868023;
     const MOCK_TOKEN: &str = "some_mock_forgejo_token";
     fn mock_target() -> SealedTarget {
         SealedTarget {
@@ -237,10 +237,7 @@ mod tests {
         }
     }
 
-    fn mock_invalid_target<T: Serialize + ?Sized>(
-        key: &str,
-        value: &T,
-    ) -> serde_json::Result<SealedTarget> {
+    fn mock_invalid_target(key: &str, value: &str) -> serde_json::Result<SealedTarget> {
         let mut target_json = serde_json::to_value(mock_target()).expect("can be serialized");
         let v = target_json
             .as_object_mut()
