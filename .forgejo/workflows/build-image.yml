@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Log into the registry
         run: printf '%s' "$REGISTRY_TOKEN" | docker login codeberg.org -u sunoru --password-stdin
