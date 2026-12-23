@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::Path,
+    time::Duration,
 };
 
 use age::pq::{Identity, Recipient};
@@ -9,15 +10,19 @@ use anyhow::anyhow;
 
 use crate::github;
 
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct AppState {
     identities: Vec<Identity>,
     recipient: Recipient,
+    http_client: reqwest::Client,
     github_oidc_verifier: github::OidcVerifier,
 }
 
 impl AppState {
     pub(crate) fn new(
         identities: Vec<Identity>,
+        http_client: reqwest::Client,
         github_oidc_verifier: github::OidcVerifier,
     ) -> anyhow::Result<Self> {
         let recipient = identities
@@ -29,6 +34,7 @@ impl AppState {
         Ok(Self {
             identities,
             recipient,
+            http_client,
             github_oidc_verifier,
         })
     }
@@ -49,8 +55,9 @@ impl AppState {
             }
             identities.push(line.parse::<Identity>().map_err(|err| anyhow!("{}", err))?);
         }
-        let github_oidc_verifier = github::OidcVerifier::from_github().await?;
-        Self::new(identities, github_oidc_verifier)
+        let http_client = reqwest::Client::builder().timeout(FETCH_TIMEOUT).build()?;
+        let github_oidc_verifier = github::OidcVerifier::from_github(&http_client).await?;
+        Self::new(identities, http_client, github_oidc_verifier)
     }
 
     pub(crate) fn identities(&self) -> &Vec<Identity> {
@@ -63,5 +70,9 @@ impl AppState {
 
     pub(crate) fn github_oidc_verifier(&self) -> &github::OidcVerifier {
         &self.github_oidc_verifier
+    }
+
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
     }
 }

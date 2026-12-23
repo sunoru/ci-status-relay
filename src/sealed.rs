@@ -224,28 +224,34 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) const MOCK_REPO_ID: u64 = 1495868023;
-    const MOCK_TOKEN: &str = "some_mock_forgejo_token";
-    fn mock_target() -> SealedTarget {
-        SealedTarget {
-            github_repository_id: GithubRepoId(MOCK_REPO_ID),
-            forgejo_url: ForgejoUrl(url::Url::parse("https://codeberg.org/").expect("valid url")),
-            forgejo_repo: ForgejoRepo {
-                owner: "sunoru".to_owned(),
-                name: "ci-status-relay".to_owned(),
-            },
-            forgejo_token: ForgejoToken(MOCK_TOKEN.to_owned().into()),
-        }
-    }
+    pub(crate) const MOCK_FORGEJO_TOKEN: &str = "some_mock_forgejo_token";
 
-    fn mock_invalid_target(key: &str, value: &str) -> serde_json::Result<SealedTarget> {
-        let mut target_json = serde_json::to_value(mock_target()).expect("can be serialized");
-        let v = target_json
-            .as_object_mut()
-            .expect("is an object")
-            .get_mut(key)
-            .expect("key exists");
-        *v = serde_json::to_value(value).expect("serializable");
-        serde_json::from_value(target_json)
+    impl SealedTarget {
+        fn mock() -> Self {
+            Self {
+                github_repository_id: GithubRepoId(MOCK_REPO_ID),
+                forgejo_url: ForgejoUrl(
+                    url::Url::parse("https://codeberg.org/").expect("valid url"),
+                ),
+                forgejo_repo: ForgejoRepo {
+                    owner: "sunoru".to_owned(),
+                    name: "ci-status-relay".to_owned(),
+                },
+                forgejo_token: ForgejoToken(MOCK_FORGEJO_TOKEN.to_owned().into()),
+            }
+        }
+
+        pub(crate) fn mock_custom(key: &str, value: &str) -> serde_json::Result<Self> {
+            let mut target_json =
+                serde_json::to_value(SealedTarget::mock()).expect("can be serialized");
+            let v = target_json
+                .as_object_mut()
+                .expect("is an object")
+                .get_mut(key)
+                .expect("key exists");
+            *v = serde_json::to_value(value).expect("serializable");
+            serde_json::from_value(target_json)
+        }
     }
 
     #[test]
@@ -260,7 +266,7 @@ pub(crate) mod tests {
             ("forgejo_token", "invalid\ntoken"),
         ] {
             assert!(
-                mock_invalid_target(key, value).is_err(),
+                SealedTarget::mock_custom(key, value).is_err(),
                 "{key} = {value:?} should be invalid"
             );
         }
@@ -271,12 +277,12 @@ pub(crate) mod tests {
         let id1 = Identity::generate();
         let id2 = Identity::generate();
         let re1 = id1.to_public();
-        let payload = SealedPayload::new(mock_target());
+        let payload = SealedPayload::new(SealedTarget::mock());
         let sealed = payload.seal(&re1).expect("sealed");
 
         let decrypted = SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id1))
             .expect("decrypt for self");
-        assert!(decrypted.target.forgejo_token.0.expose_secret() == MOCK_TOKEN);
+        assert!(decrypted.target.forgejo_token.0.expose_secret() == MOCK_FORGEJO_TOKEN);
         assert!(
             SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id2)).is_err(),
             "no identity"
@@ -289,7 +295,7 @@ pub(crate) mod tests {
 
     #[test]
     fn verify() {
-        let target = mock_target();
+        let target = SealedTarget::mock();
         assert!(target.verify(&MOCK_REPO_ID.to_string()).is_ok(), "match");
         assert!(target.verify("123").is_err(), "not match");
         assert!(target.verify("").is_err(), "empty");
@@ -298,7 +304,7 @@ pub(crate) mod tests {
 
     #[test]
     fn forgejo_api_url() {
-        let target = mock_target();
+        let target = SealedTarget::mock();
         assert_eq!(
             target.forgejo_status_api("sha123"),
             "https://codeberg.org/api/v1/repos/sunoru/ci-status-relay/statuses/sha123"
@@ -306,7 +312,7 @@ pub(crate) mod tests {
 
         let target = SealedTarget {
             forgejo_url: ForgejoUrl(url::Url::parse("https://a.com/forge/").expect("valid url")),
-            ..mock_target()
+            ..SealedTarget::mock()
         };
         assert_eq!(
             target.forgejo_status_api("sha123"),
@@ -316,8 +322,8 @@ pub(crate) mod tests {
 
     #[test]
     fn token_not_printed() {
-        let target = mock_target();
+        let target = SealedTarget::mock();
         let log = format!("{target:?}");
-        assert!(!log.contains(MOCK_TOKEN))
+        assert!(!log.contains(MOCK_FORGEJO_TOKEN))
     }
 }

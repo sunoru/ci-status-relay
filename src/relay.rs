@@ -6,13 +6,12 @@ use crate::{
     error::{AppError, AppResult},
     github,
     sealed::SealedPayload,
-    utils::reqwest_client,
 };
 
 // https://codeberg.org/api/swagger#/repository/repoCreateStatus
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ForgejoCommitStatus {
+pub(crate) enum ForgejoCommitStatusState {
     Pending,
     Success,
     Error,
@@ -72,19 +71,20 @@ impl From<RelayDescription> for String {
     }
 }
 
+#[cfg_attr(test, derive(Serialize))]
 #[derive(Debug, Deserialize)]
 pub(crate) struct RelayPayload {
     sealed: String,
-    state: ForgejoCommitStatus,
+    state: ForgejoCommitStatusState,
     context: RelayContext,
     description: RelayDescription,
 }
 
 #[derive(Debug, Serialize)]
-struct ForgejoRepoCreateStatus {
+pub(crate) struct ForgejoRepoCreateStatus {
     context: String,
     description: String,
-    state: ForgejoCommitStatus,
+    state: ForgejoCommitStatusState,
     target_url: String,
 }
 
@@ -92,6 +92,7 @@ pub(crate) async fn relay(
     payload: RelayPayload,
     claims: github::OidcClaims,
     identities: &[Identity],
+    http_client: &reqwest::Client,
 ) -> AppResult<()> {
     let sealed = SealedPayload::parse(payload.sealed, identities)
         .map_err(|_| AppError::BadRequest("invalid sealed".to_owned()))?
@@ -106,14 +107,13 @@ pub(crate) async fn relay(
         state: payload.state,
         target_url: github_run_url,
     };
-    let client = reqwest_client()?;
-    client
+    http_client
         .post(forgejo_status_api)
         .bearer_auth(sealed.forgejo_token())
         .json(&body)
         .send()
         .await
-        .map_err(anyhow::Error::from)?
+        .map_err(|e| AppError::BadGateway(e.to_string()))?
         .error_for_status()
         .map_err(|e| match e.status().expect("has status code") {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
@@ -126,4 +126,37 @@ pub(crate) async fn relay(
         })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::github::OidcClaims;
+
+    use super::*;
+
+    const MOCK_RELAY_CONTEXT: &str = "github/ubuntu-latest/linux-x64";
+    const MOCK_RELAY_DESCRIPTION: &str = "description";
+
+    impl RelayPayload {
+        pub(crate) fn mock(sealed: String, state: ForgejoCommitStatusState) -> Self {
+            Self {
+                sealed,
+                state,
+                context: RelayContext(MOCK_RELAY_CONTEXT.to_owned()),
+                description: RelayDescription(MOCK_RELAY_DESCRIPTION.to_owned()),
+            }
+        }
+    }
+
+    impl ForgejoRepoCreateStatus {
+        pub(crate) fn mock(state: ForgejoCommitStatusState) -> Self {
+            let claims = OidcClaims::mock();
+            Self {
+                state,
+                context: MOCK_RELAY_CONTEXT.to_owned(),
+                description: MOCK_RELAY_DESCRIPTION.to_owned(),
+                target_url: claims.run_url(),
+            }
+        }
+    }
 }

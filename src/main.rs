@@ -15,7 +15,6 @@ pub(crate) mod relay;
 pub(crate) mod routes;
 pub(crate) mod sealed;
 pub(crate) mod state;
-pub(crate) mod utils;
 
 #[derive(Debug, Parser)]
 struct Cli {
