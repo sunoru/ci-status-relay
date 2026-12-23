@@ -1,6 +1,9 @@
+use std::time::Duration;
+
 use anyhow::anyhow;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
+use tokio::{sync::RwLock, time::Instant};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct OidcClaims {
@@ -11,8 +14,14 @@ pub(crate) struct OidcClaims {
     run_attempt: String,
 }
 
-pub(crate) struct OidcVerifier {
+struct JwksCache {
     jwks: JwkSet,
+    last_fetched_at: Instant,
+}
+
+pub(crate) struct OidcVerifier {
+    http_client: reqwest::Client,
+    jwks_cache: RwLock<JwksCache>,
 }
 
 const JWT_ALGORITHM: Algorithm = Algorithm::RS256;
@@ -42,25 +51,58 @@ async fn fetch_jwks(http_client: &reqwest::Client) -> Result<JwkSet, reqwest::Er
         .await
 }
 
+const FETCH_INTERVAL: Duration = Duration::from_mins(1); // Fetch at most once per minute.
+
+impl JwksCache {
+    async fn refetch(&mut self, http_client: &reqwest::Client) -> anyhow::Result<()> {
+        if self.last_fetched_at.elapsed() > FETCH_INTERVAL {
+            // `last_fetched_at` needs to set before `jwks` for cases where github is down.
+            self.last_fetched_at = Instant::now();
+            self.jwks = fetch_jwks(http_client).await?;
+        }
+        Ok(())
+    }
+
+    async fn new(http_client: &reqwest::Client) -> anyhow::Result<Self> {
+        Ok(JwksCache {
+            jwks: fetch_jwks(http_client).await?,
+            last_fetched_at: Instant::now(),
+        })
+    }
+}
+
 impl OidcVerifier {
-    pub(crate) fn new(jwks: JwkSet) -> Self {
-        Self { jwks }
-    }
-
     pub(crate) async fn from_github(http_client: &reqwest::Client) -> anyhow::Result<Self> {
-        Ok(Self::new(fetch_jwks(http_client).await?))
+        let jwks_cache = RwLock::new(JwksCache::new(http_client).await?);
+        Ok(Self {
+            http_client: http_client.clone(), // It's an `Arc` under the hood
+            jwks_cache,
+        })
     }
 
-    pub(crate) fn verify(&self, jwt: &str) -> anyhow::Result<OidcClaims> {
+    // Not `find_jwk` so we can avoid cloning `Jwk`s.
+    async fn find_decoding_key(&self, kid: &str) -> anyhow::Result<DecodingKey> {
+        if let Some(jwk) = self.jwks_cache.read().await.jwks.find(kid) {
+            return Ok(DecodingKey::from_jwk(jwk)?);
+        }
+        let mut cache = self.jwks_cache.write().await;
+        // Another request may have refetched during waiting for the lock.
+        if cache.jwks.find(kid).is_none() {
+            cache.refetch(&self.http_client).await?;
+        }
+        let jwk = cache
+            .jwks
+            .find(kid)
+            .ok_or_else(|| anyhow!("kid {kid} not found"))?;
+        Ok(DecodingKey::from_jwk(jwk)?)
+    }
+
+    pub(crate) async fn verify(&self, jwt: &str) -> anyhow::Result<OidcClaims> {
         let header = jsonwebtoken::decode_header(jwt)?;
         let kid = header
             .kid
             .ok_or_else(|| anyhow!("header should have kid"))?;
-        let jwk = self
-            .jwks
-            .find(&kid)
-            .ok_or_else(|| anyhow!("kid should be in jwks"))?;
-        let key = DecodingKey::from_jwk(jwk)?;
+        let key = self.find_decoding_key(&kid).await?;
         let validation = jwt_validation();
         let claims = jsonwebtoken::decode::<OidcClaims>(jwt, &key, &validation)?.claims;
         Ok(claims)
@@ -116,7 +158,13 @@ pub(crate) mod tests {
         pub(crate) fn verifier(&self) -> OidcVerifier {
             let mut jwk = Jwk::from_encoding_key(&self.key, JWT_ALGORITHM).expect("valid key");
             jwk.common.key_id = Some(MOCK_KID.to_owned());
-            OidcVerifier::new(JwkSet { keys: vec![jwk] })
+            OidcVerifier {
+                http_client: reqwest::Client::new(), // not used
+                jwks_cache: RwLock::new(JwksCache {
+                    jwks: JwkSet { keys: vec![jwk] },
+                    last_fetched_at: Instant::now(),
+                }),
+            }
         }
 
         pub(crate) fn sign(&self, kid: &str, claims: &serde_json::Value) -> String {
@@ -141,18 +189,20 @@ pub(crate) mod tests {
         }
     }
 
-    fn verify_claims(
+    async fn verify_claims(
         issuer: &TestIssuer,
         claims_value: serde_json::Value,
     ) -> anyhow::Result<OidcClaims> {
         let jwt = issuer.sign(MOCK_KID, &claims_value);
-        issuer.verifier().verify(&jwt)
+        issuer.verifier().verify(&jwt).await
     }
 
-    #[test]
-    fn verify() {
+    #[tokio::test]
+    async fn verify() {
         let issuer = TestIssuer::new();
-        let claims = verify_claims(&issuer, OidcClaims::mock_json()).expect("verify");
+        let claims = verify_claims(&issuer, OidcClaims::mock_json())
+            .await
+            .expect("verify");
         assert_eq!(claims.repository_id(), MOCK_REPO_ID.to_string());
         assert_eq!(
             claims.run_url(),
@@ -161,7 +211,7 @@ pub(crate) mod tests {
         assert_eq!(claims.sha(), MOCK_COMMIT_SHA);
     }
 
-    fn check_invalid_claims<T: Debug + Serialize + ?Sized>(
+    async fn check_invalid_claims<T: Debug + Serialize + ?Sized>(
         issuer: &TestIssuer,
         key: &str,
         value: &T,
@@ -174,40 +224,44 @@ pub(crate) mod tests {
             .expect("key exists");
         *v = serde_json::to_value(value).expect("serializable");
         assert!(
-            verify_claims(issuer, claims_json).is_err(),
+            verify_claims(issuer, claims_json).await.is_err(),
             "{key} = {value:?} should be invalid"
         )
     }
 
-    #[test]
-    fn verify_invalid() {
+    #[tokio::test]
+    async fn verify_invalid() {
         let issuer = TestIssuer::new();
 
         for (key, value) in [
             ("iss", "https://other-issuer.com"),
             ("aud", "other-audience"),
         ] {
-            check_invalid_claims(&issuer, key, value);
+            check_invalid_claims(&issuer, key, value).await;
         }
-        check_invalid_claims(&issuer, "exp", &serde_json::Value::Null);
+        check_invalid_claims(&issuer, "exp", &serde_json::Value::Null).await;
         check_invalid_claims(
             &issuer,
             "exp",
             &(jsonwebtoken::get_current_timestamp() - 100),
-        );
+        )
+        .await;
     }
 
-    #[test]
-    fn wrong_signature_or_kid() {
+    #[tokio::test]
+    async fn wrong_signature_or_kid() {
         let issuer1 = TestIssuer::new();
         let issuer2 = TestIssuer::new();
         let claims = OidcClaims::mock_json();
         let jwt = issuer2.sign(MOCK_KID, &claims);
         assert!(
-            issuer1.verifier().verify(&jwt).is_err(),
+            issuer1.verifier().verify(&jwt).await.is_err(),
             "not signed by self"
         );
         let jwt = issuer1.sign("other-kid", &claims);
-        assert!(issuer1.verifier().verify(&jwt).is_err(), "unknown kid");
+        assert!(
+            issuer1.verifier().verify(&jwt).await.is_err(),
+            "unknown kid"
+        );
     }
 }

@@ -36,6 +36,7 @@ async fn relay(
     let claims = state
         .github_oidc_verifier()
         .verify(&jwt_token)
+        .await
         .map_err(|e| {
             debug!("JWT verification failed: {e}");
             AppError::Unauthorized("invalid token".to_owned())
