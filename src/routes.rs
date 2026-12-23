@@ -226,11 +226,7 @@ mod tests {
     async fn reject_invalid_repo_id() {
         let issuer = TestIssuer::new();
         let mut claims = OidcClaims::mock_json();
-        *claims
-            .as_object_mut()
-            .expect("object")
-            .get_mut("repository_id")
-            .expect("has key") = serde_json::to_value("123").expect("serializable"); // some different repo id
+        claims["repository_id"] = "123".into();
         let jwt = issuer.sign(MOCK_KID, &claims);
         let (status, received) = seal_and_relay(jwt.clone(), &issuer, StatusCode::CREATED).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -238,7 +234,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reject_invalid_jwd() {
+    async fn reject_invalid_jwt() {
         let issuer = TestIssuer::new();
         let jwt = "invalid-jwt";
         let (status, received) = seal_and_relay(jwt.to_owned(), &issuer, StatusCode::CREATED).await;
@@ -257,7 +253,7 @@ mod tests {
             (StatusCode::INTERNAL_SERVER_ERROR, StatusCode::BAD_GATEWAY),
         ] {
             let (status, received) = seal_and_relay(jwt.clone(), &issuer, forgejo_status).await;
-            assert_eq!(status, expected_status);
+            assert_eq!(status, expected_status, "forgejo returned {forgejo_status}");
             assert_eq!(received.lock().expect("not poisoned").len(), 1);
         }
     }

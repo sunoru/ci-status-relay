@@ -244,12 +244,7 @@ pub(crate) mod tests {
         pub(crate) fn mock_custom(key: &str, value: &str) -> serde_json::Result<Self> {
             let mut target_json =
                 serde_json::to_value(SealedTarget::mock()).expect("can be serialized");
-            let v = target_json
-                .as_object_mut()
-                .expect("is an object")
-                .get_mut(key)
-                .expect("key exists");
-            *v = serde_json::to_value(value).expect("serializable");
+            target_json[key] = value.into();
             serde_json::from_value(target_json)
         }
     }

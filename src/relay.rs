@@ -113,7 +113,7 @@ pub(crate) async fn relay(
         .json(&body)
         .send()
         .await
-        .map_err(|e| AppError::BadGateway(e.to_string()))?
+        .map_err(|e| AppError::BadGateway(format!("{:#}", anyhow::Error::from(e))))?
         .error_for_status()
         .map_err(|e| match e.status().expect("has status code") {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
