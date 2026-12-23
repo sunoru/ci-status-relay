@@ -1,0 +1,31 @@
+name: Build image
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  IMAGE: codeberg.org/sunoru/ci-status-relay
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log into the registry
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login codeberg.org -u sunoru --password-stdin
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Build and push
+        run: |
+          docker buildx build . \
+            --platform linux/amd64 \
+            --tag "$IMAGE:$GITHUB_REF_NAME" \
+            --push
+
+      - name: Log out
+        if: always()
+        run: docker logout codeberg.org
