@@ -1,14 +1,14 @@
-name: Build image
+name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 
 env:
   IMAGE: codeberg.org/sunoru/ci-status-relay
 
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -29,3 +29,8 @@ jobs:
       - name: Log out
         if: always()
         run: docker logout codeberg.org
+
+      - name: Move the minor version tag
+        # Skip versions containing `-`
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: git push -f origin "HEAD:refs/tags/${GITHUB_REF_NAME%.*}"
