@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>Seal a token</title>
+  <style>
+    label,
+    input {
+      display: block;
+    }
+
+    input {
+      width: 24em;
+      max-width: 100%;
+      margin-bottom: 1em;
+    }
+  </style>
+  <h1>Seal a Forgejo token</h1>
+  <form method="post" action="?result">
+    <label for="id"
+      >GitHub repository ID (<code>id</code> in
+      <code>https://api.github.com/repos/OWNER/REPO</code>)</label
+    >
+    <input
+      type="text"
+      id="id"
+      name="github_repository_id"
+      inputmode="numeric"
+      pattern="[0-9]+"
+      required
+    />
+    <label for="url">Forgejo URL</label>
+    <input
+      type="url"
+      id="url"
+      name="forgejo_url"
+      value="https://codeberg.org"
+      required
+    />
+    <label for="repo">Forgejo repository</label>
+    <input
+      type="text"
+      id="repo"
+      name="forgejo_repository"
+      placeholder="owner/repo"
+      pattern="[A-Za-z0-9_\.\-]+/[A-Za-z0-9_\.\-]+"
+      required
+    />
+    <label for="token"
+      >Forgejo token (needs the <code>write:repository</code> permission)</label
+    >
+    <input type="password" id="token" name="forgejo_token" required />
+    <button>Submit</button>
+  </form>
+</html>

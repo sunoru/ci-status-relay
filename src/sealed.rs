@@ -144,7 +144,7 @@ impl Serialize for ForgejoToken {
 pub(crate) struct SealedTarget {
     github_repository_id: GithubRepoId,
     forgejo_url: ForgejoUrl,
-    forgejo_repo: ForgejoRepo,
+    forgejo_repository: ForgejoRepo,
     forgejo_token: ForgejoToken,
 }
 
@@ -206,8 +206,8 @@ impl SealedTarget {
                 "api",
                 "v1",
                 "repos",
-                &self.forgejo_repo.owner,
-                &self.forgejo_repo.name,
+                &self.forgejo_repository.owner,
+                &self.forgejo_repository.name,
                 "statuses",
                 commit_sha,
             ]);
@@ -233,7 +233,7 @@ pub(crate) mod tests {
                 forgejo_url: ForgejoUrl(
                     url::Url::parse("https://codeberg.org/").expect("valid url"),
                 ),
-                forgejo_repo: ForgejoRepo {
+                forgejo_repository: ForgejoRepo {
                     owner: "sunoru".to_owned(),
                     name: "ci-status-relay".to_owned(),
                 },
@@ -257,9 +257,9 @@ pub(crate) mod tests {
             ("forgejo_url", "https://[::1]"),
             ("forgejo_url", "http://codeberg.org"),
             ("forgejo_url", "https://codeberg.org/?query=123"),
-            ("forgejo_repo", "../repo"),
-            ("forgejo_repo", "no_owner"),
-            ("forgejo_repo", "invalid~name"),
+            ("forgejo_repository", "../repo"),
+            ("forgejo_repository", "no_owner"),
+            ("forgejo_repository", "invalid~name"),
             ("forgejo_token", ""),
             ("forgejo_token", "invalid\ntoken"),
         ] {

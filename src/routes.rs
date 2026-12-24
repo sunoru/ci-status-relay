@@ -1,9 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json,
-    extract::{DefaultBodyLimit, State},
-    routing::{get, post},
+    Form, Json, RequestExt,
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    response::{Html, IntoResponse, Response},
+    routing::get,
 };
 use axum_auth::AuthBearer;
 use reqwest::StatusCode;
@@ -23,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
         .route("/", get(home).post(relay))
-        .route("/seal", post(seal))
+        .route("/seal", get(seal_form).post(seal))
         .route("/recipient", get(get_recipient))
         .layer(DefaultBodyLimit::max(BODY_LIMIT)) // 16 KiB
         .layer((
@@ -54,9 +55,44 @@ async fn relay(
     Ok("OK")
 }
 
+async fn seal_form() -> Html<&'static str> {
+    Html(include_str!("./seal.html"))
+}
+
+struct JsonOrForm<T>(T);
+
+impl<S, T> FromRequest<S> for JsonOrForm<T>
+where
+    S: Send + Sync,
+    Json<T>: FromRequest<()>,
+    Form<T>: FromRequest<()>,
+    T: 'static,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let content_type_header = req.headers().get(axum::http::header::CONTENT_TYPE);
+        let content_type = content_type_header.and_then(|value| value.to_str().ok());
+
+        if let Some(content_type) = content_type {
+            if content_type.starts_with("application/json") {
+                let Json(payload) = req.extract().await.map_err(IntoResponse::into_response)?;
+                return Ok(Self(payload));
+            }
+
+            if content_type.starts_with("application/x-www-form-urlencoded") {
+                let Form(payload) = req.extract().await.map_err(IntoResponse::into_response)?;
+                return Ok(Self(payload));
+            }
+        }
+
+        Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response())
+    }
+}
+
 async fn seal(
     State(state): State<Arc<AppState>>,
-    Json(target): Json<SealedTarget>,
+    JsonOrForm(target): JsonOrForm<SealedTarget>,
 ) -> AppResult<String> {
     let payload = SealedPayload::new(target);
     Ok(payload.seal(state.recipient())?)

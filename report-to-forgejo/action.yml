@@ -6,7 +6,7 @@ inputs:
     required: true
     description: |
       A sealed token containing the following data (without the backticks):
-      `{github_repository_id, forgejo_url, forgejo_repo, forgejo_token}`
+      `{github_repository_id, forgejo_url, forgejo_repository, forgejo_token}`
       It should be encrypted with the public key of the relay server.
   server:
     required: false
