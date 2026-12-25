@@ -35,6 +35,9 @@ jobs:
         with:
           # No result means pending.
           sealed: ${{ env.SEALED }}
+          # We have to specify the name here, otherwise it would default to something like
+          # `pending/linux-x64` which is different from that of the `test` job.
+          name: test/${{ matrix.os }}
 
   test:
     needs: pending
@@ -55,3 +58,4 @@ jobs:
         with:
           sealed: ${{ env.SEALED }}
           result: ${{ job.status }}
+          name: test/${{ matrix.os }}
