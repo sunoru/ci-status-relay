@@ -1,0 +1,47 @@
+# This actually runs the github action with a deployed server at ci-status-relay.sunoru.com
+name: End-to-end Test
+
+on:
+  push:
+    branches: ["**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # This contains a forgejo token sealed by the server, and it can only be decrypted by it hence
+  # doesn't need to bea secret.
+  SEALED: YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IG1sa2VtNzY4eDI1NTE5IGRZTjNaaTVJdnBJNTZZWitLaWYvNk84aEdXdHg3ckNZYjVtRGVGMXVzZWVseXoxb1hyaElkT2FGY3QzSDZPTWExd1JkcnVPUERxS3hLK3AxbkZRZmVrdmc1WE12VTZ5M1hzWVlsTnIxUVR3cHllZG0zZmdwc0hyNGQxQzdtZ3NwcUxMaHU0OE9oejZiUnVzek01dFR6V2lqQXF0Q3lLNnQzZWtERklmdmIwR0QreTl6eTJqa05HUlR1MWUyTS83bkxlb3JYQjBvL2QzOFRJVnhqeVVVQkl0NUx3eWVUTUcxUFFTbEo0N1NCM1JyZGIyYWw1VUZ6dmE0SVRLM0JWdEorZmYzTktjTmlEZzFTSmxZZVNoWnAvbHRzS2hyNW03V1YvUHFKdDhNKzBqcC96M00xVWFycThaVzU5dmsrR0hUcEpocnVoQUFYYXNzdngzeTE4TkMrR3R1UnU2U0pRWXNmcVNUbkdja2Z2dUYwUDUxOWdVYWNQMTR0YmNHbjU2ODhtVUZDa3pXMGpKQmo1M3V6MG5YSmN3dnBFZWYzS1RBWkdnNHJoWC9SaW12eExKeERSbHAzZVQvOTBtZnRSN2pzL3dZb3R6TnZyWUp5bHlhSURjMWVoL2ZBWW9xV09CZFBKdWYrcm9TTjNMUVlIQSs3SzVPMGw3bFlyaXV2T1BpOUduTExJUDN1VTlJSVhuSlRCTk9zUjBuZ2hNd0h3Q3F4ckQ1dTJtakdQcXBYUWRDd1M0eTI1M1k1YWVObWwvYWN6TXNmQ3NBSmk2eHdJYmFGUDhPcG1FNWh4aXNJSk0zOGl5MFNGWExadkZ1VE4zN2p2OHpTNUVBdXUxdTE5TWUwMTRzekJuTjRRQzNCY3QySXp2aDBhblZRbWIrY1JRTnl4VU4wc0gvMFRaYzlubDM2dkdtaXFPdkRkdnZoRlo4SUV1ZDBQcnUvbzVNTDVEOWk1SWFjekN4Ukc4R1RvQng1UTJHZmdRcm40MVNPK0NWWnpPbXYyNEJuYUE3eEo4d2hvRitHbE4zOHJmN2llcDU3RUlPVElJRnpkU0MwMTlleGNsc0UvbG1EQzJkbGFnb2JEd1BDdFY4TUZNMFNXWGNlYmJHT1BiYWpuQVZzTFl1dlRVdkhOZEMyVFh6VzJrenprRlJxZmwvOFBTbkpZT1hpSDJYSGZqNXNFcnhHV2ZwZnBJYkJaUUpjZGVUZWxDZkFHWU4rL1oyUXVkdkIrRFRBT2RDbm9VV2R4VGZYWkhXOVZwOFU5MWczUHB0emdLaURwRkxGdU9mTzFmdFhHRlJ5Q1d4NThhbXpMaitFQzh2VjU4RmJyekZKMXp5Rzh5azBVcnJWbm1zekNXZXZsNmprNGNUK2JmbkEzT01ucVlYZGNFV0NsUW1kWnNHL25hUWgyZHE2V3RCOGxIampueFYxOTh1aU05Z0FGRUZzRnVrQnZzMlBjWkxiNXEvcDBudXdZOXpPOFYvVlZlcjlGR1hZR0tNZ3pBSFE5MVVVK0I1TDR2Y2hrL3IyOGJvRVRqQkJsdXNhRWxyWW4xUXBEUERWK2lCNjI0eDlockJNV3dOU01iWjY4QVJmbGpsTTVEZlozcEcrME4yOThyTllFUE5QT2pRNk1yL0JnaXZJYWQ4ODUvTjdBSXhEM1hlNmRGSnRWalYxdG1uUUVMTVYxOC9zdzJUbGlINTdIc2syeTk0d1RSN2VWMzFtODZUOWxTR3phZ1VHQUZ1WVYwZS9aaTB3M09vMGRJcVJjb1BHZTlCWTgxSFpZWFdFSUl4QjVVQ3EyRFZVbEZjZHpwNmQ0M1lnY0x0WUtkSlFadXNnVVBMeEo5YzhtWVgvOEg3MU4zZEdkWmtoeUhBLy84MklhK2FVVzg4S2NJMlhNQlBhUXFkK2JjcGJlLzRJdU1zcVBqdE5EejJGZndKR1dXM0NGemJoc3VseXJhQlhtc2FsS1F1MzU0UWw5UWdaUGJuNGYrSkUyam5kZwowYVlIMGlrQUk1M1pTWk52dGh0UmdDa29pWm4zT0U5S2FPam1pRitRclZzCi0+IDUtZ3JlYXNlID1pPVggY0R1KHFjRT8gaCBXek4KS0JCRGl2SmNuc0JmUEEKLS0tIHVpMWVIaUJPREdFSVJueHB1Z0hSeEVyWmt5UWRYRHQyWVB5aUpnNnQxMjgKPvCm3zcPwzRDBKLGm3WslbTgT3HJg1lknsNAAG+Ca5u5MbaQa4sJKklsU/IV2wprFAGadvm6HzlAB/JZJbGNuBMoaUgh8ZiAKrnK87+mm7q10/9FF0IexNVqeaqRw0UF2Yl4d68hqR4ufDwoUyC1YCFZeEWAQ4bywb9I3A9ZbtaQlt3+BKbWUI1neiFOc9T/Bcmqv6NFBr0sEyX3zB0F+JkXY+btU5V+dflMfBXITRYExcgTUx2lLoJi9YY6/ST1g3wB6kmFBsw8I28jrAfLWXCu9eNYQdThZWZQ1vlGI9moFgU=
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write # For the OIDC token
+
+    steps:
+      # Since we are testing the local action script, we need to checkout first.
+      # In production we can directly use the action to report pending at start. (See README)
+      - uses: actions/checkout@v7
+      - uses: ./report-to-forgejo
+        with:
+          # No result means pending.
+          sealed: ${{ env.SEALED }}
+
+      - name: Test
+        shell: bash
+        run: |
+          echo "OS=$RUNNER_OS ARCH=$RUNNER_ARCH"
+          uname -a
+
+      - uses: ./report-to-forgejo
+        if: always()
+        with:
+          sealed: ${{ env.SEALED }}
+          result: ${{ job.status }}
