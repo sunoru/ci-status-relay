@@ -1,6 +1,7 @@
 use std::{num::ParseIntError, sync::LazyLock};
 
 use age::pq::{Identity, Recipient};
+use anyhow::anyhow;
 use base64::prelude::*;
 use regex::Regex;
 use secrecy::{ExposeSecret, SecretString};
@@ -14,7 +15,9 @@ enum Version {
     V1,
 }
 
-const CURRENT_VERSION: Version = Version::V1;
+impl Version {
+    const CURRENT: Self = Self::V1;
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -114,7 +117,9 @@ impl From<ForgejoRepo> for String {
 #[serde(try_from = "String")]
 struct ForgejoToken(SecretString);
 
-const TOKEN_MAX_LEN: usize = 256;
+impl ForgejoToken {
+    const MAX_LENGTH: usize = 256;
+}
 
 impl TryFrom<String> for ForgejoToken {
     type Error = &'static str;
@@ -122,7 +127,7 @@ impl TryFrom<String> for ForgejoToken {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let value = value.trim();
         if value.is_empty()
-            || value.len() > TOKEN_MAX_LEN
+            || value.len() > ForgejoToken::MAX_LENGTH
             || !value.chars().all(|c| c.is_ascii_graphic())
         {
             return Err("invalid token");
@@ -132,6 +137,42 @@ impl TryFrom<String> for ForgejoToken {
 }
 
 impl Serialize for ForgejoToken {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.expose_secret().serialize(serializer)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "String")]
+struct WebhookSecret(SecretString);
+
+impl WebhookSecret {
+    const NUM_BYTES: usize = 32;
+
+    fn generate() -> Self {
+        let bytes: Vec<_> = rand::random_iter::<u8>().take(Self::NUM_BYTES).collect();
+        let webhook_secret = hex::encode(bytes).into();
+        Self(webhook_secret)
+    }
+}
+
+impl TryFrom<String> for WebhookSecret {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = value.trim();
+        let bytes = hex::decode(value)?;
+        if bytes.len() != Self::NUM_BYTES {
+            return Err(anyhow!("webhook secret must be a 32 bytes hex string"));
+        }
+        Ok(Self(value.into()))
+    }
+}
+
+impl Serialize for WebhookSecret {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -151,6 +192,7 @@ pub(crate) struct SealedTarget {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SealedPayload {
     version: Version,
+    webhook_secret: WebhookSecret,
     #[serde(flatten)]
     pub(crate) target: SealedTarget,
 }
@@ -158,9 +200,14 @@ pub(crate) struct SealedPayload {
 impl SealedPayload {
     pub(crate) fn new(target: SealedTarget) -> Self {
         Self {
-            version: CURRENT_VERSION,
+            version: Version::CURRENT,
+            webhook_secret: WebhookSecret::generate(),
             target,
         }
+    }
+
+    pub(crate) fn webhook_secret(&self) -> &SecretString {
+        &self.webhook_secret.0
     }
 
     /// Seals self into a base64-encoded String
@@ -173,7 +220,7 @@ impl SealedPayload {
         let mut writer = encryptor.wrap_output(&mut output)?;
         serde_json::to_writer(&mut writer, &self)?;
         writer.finish()?;
-        let sealed = BASE64_STANDARD.encode(output);
+        let sealed = BASE64_URL_SAFE_NO_PAD.encode(output);
         Ok(sealed)
     }
 
@@ -181,7 +228,7 @@ impl SealedPayload {
     ///
     /// All errors will be returned as BadRequest.
     pub(crate) fn parse(sealed: String, identities: &[Identity]) -> anyhow::Result<Self> {
-        let input = BASE64_STANDARD.decode(sealed)?;
+        let input = BASE64_URL_SAFE_NO_PAD.decode(sealed)?;
         let decryptor = age::Decryptor::new(&input[..])?;
         let reader = decryptor.decrypt(identities.iter().map(|id| id as &dyn age::Identity))?;
         Ok(serde_json::from_reader(reader)?)
@@ -189,9 +236,9 @@ impl SealedPayload {
 }
 
 impl SealedTarget {
-    pub(crate) fn verify(&self, github_repository_id: &str) -> AppResult<()> {
+    pub(crate) fn verify(&self, github_repository_id: u64) -> AppResult<()> {
         // The only verification is making sure the github repo ID matches the requested one.
-        if github_repository_id.parse() != Ok(self.github_repository_id.0) {
+        if github_repository_id != self.github_repository_id.0 {
             return Err(AppError::BadRequest("invalid repository ID".to_owned()));
         }
         Ok(())
@@ -276,11 +323,16 @@ pub(crate) mod tests {
         let id2 = Identity::generate();
         let re1 = id1.to_public();
         let payload = SealedPayload::new(SealedTarget::mock());
+        let original_secret = payload.webhook_secret().expose_secret().to_owned();
         let sealed = payload.seal(&re1).expect("sealed");
 
         let decrypted = SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id1))
             .expect("decrypt for self");
-        assert!(decrypted.target.forgejo_token.0.expose_secret() == MOCK_FORGEJO_TOKEN);
+        assert_eq!(decrypted.webhook_secret.0.expose_secret(), original_secret);
+        assert_eq!(
+            decrypted.target.forgejo_token.0.expose_secret(),
+            MOCK_FORGEJO_TOKEN
+        );
         assert!(
             SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id2)).is_err(),
             "no identity"
@@ -289,15 +341,6 @@ pub(crate) mod tests {
             SealedPayload::parse(sealed.clone(), &[id1, id2]).is_ok(),
             "old identity"
         );
-    }
-
-    #[test]
-    fn verify() {
-        let target = SealedTarget::mock();
-        assert!(target.verify(&MOCK_REPO_ID.to_string()).is_ok(), "match");
-        assert!(target.verify("123").is_err(), "not match");
-        assert!(target.verify("").is_err(), "empty");
-        assert!(target.verify("abc").is_err(), "not int");
     }
 
     #[test]
@@ -321,7 +364,10 @@ pub(crate) mod tests {
     #[test]
     fn token_not_printed() {
         let target = SealedTarget::mock();
-        let log = format!("{target:?}");
-        assert!(!log.contains(MOCK_FORGEJO_TOKEN))
+        let payload = SealedPayload::new(target);
+        let secret = payload.webhook_secret.0.expose_secret();
+        let log = format!("{payload:?}");
+        assert!(!log.contains(MOCK_FORGEJO_TOKEN));
+        assert!(!log.contains(secret));
     }
 }

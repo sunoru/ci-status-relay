@@ -2,31 +2,36 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Form, Json, RequestExt,
+    body::Bytes,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
+    http::HeaderMap,
     response::{Html, IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
-use axum_auth::AuthBearer;
-use reqwest::StatusCode;
+use axum_extra::extract::Query;
+use reqwest::{StatusCode, header};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize, ser::SerializeMap};
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
-use tracing::debug;
+use url::Url;
 
 use crate::{
     error::{AppError, AppResult},
-    relay::RelayPayload,
+    github, relay,
     sealed::{SealedPayload, SealedTarget},
     state::AppState,
 };
 
-const BODY_LIMIT: usize = 16 * 1024; // 16 KiB
+const BODY_LIMIT: usize = 1024 * 1024; // 1 MiB
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
-        .route("/", get(home).post(relay))
+        .route("/", get(home))
         .route("/seal", get(seal_form).post(seal))
         .route("/recipient", get(get_recipient))
-        .layer(DefaultBodyLimit::max(BODY_LIMIT)) // 16 KiB
+        .route("/webhook", post(webhook))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer((
             TraceLayer::new_for_http(),
             TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, TIMEOUT),
@@ -36,23 +41,6 @@ pub(crate) fn build_router(state: Arc<AppState>) -> axum::Router {
 
 async fn home() -> &'static str {
     "CI Status Relay"
-}
-
-async fn relay(
-    State(state): State<Arc<AppState>>,
-    AuthBearer(jwt_token): AuthBearer,
-    Json(payload): Json<RelayPayload>,
-) -> AppResult<&'static str> {
-    let claims = state
-        .github_oidc_verifier()
-        .verify(&jwt_token)
-        .await
-        .map_err(|e| {
-            debug!("JWT verification failed: {e:#}");
-            AppError::Unauthorized("invalid token".to_owned())
-        })?;
-    crate::relay::relay(payload, claims, state.identities(), state.http_client()).await?;
-    Ok("OK")
 }
 
 async fn seal_form() -> Html<&'static str> {
@@ -90,21 +78,90 @@ where
     }
 }
 
+#[derive(Debug)]
+struct SealResponse {
+    payload_url: Url,
+    secret: SecretString,
+}
+
+impl Serialize for SealResponse {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("payload_url", &self.payload_url)?;
+        map.serialize_entry("secret", self.secret.expose_secret())?;
+        map.end()
+    }
+}
+
 async fn seal(
+    headers: HeaderMap,
     State(state): State<Arc<AppState>>,
     JsonOrForm(target): JsonOrForm<SealedTarget>,
-) -> AppResult<String> {
+) -> AppResult<Json<SealResponse>> {
     let payload = SealedPayload::new(target);
-    Ok(payload.seal(state.recipient())?)
+    let secret = payload.webhook_secret().clone();
+    let sealed = payload.seal(state.recipient())?;
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::BadRequest("host not in header".to_owned()))?;
+    let payload_url =
+        Url::parse_with_params(&format!("https://{host}/webhook"), [("sealed", &sealed)])
+            .map_err(|_| AppError::BadRequest("invalid host".to_owned()))?;
+    Ok(SealResponse {
+        payload_url,
+        secret,
+    }
+    .into())
 }
 
 async fn get_recipient(State(state): State<Arc<AppState>>) -> String {
     state.recipient().to_string()
 }
 
+#[derive(Debug, Deserialize)]
+struct WebhookQuery {
+    sealed: String,
+    #[serde(default, rename = "workflow")]
+    allowed_workflows: Vec<String>,
+}
+
+async fn webhook(
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<WebhookQuery>,
+    body: Bytes,
+) -> AppResult<&'static str> {
+    let sealed = SealedPayload::parse(query.sealed, state.identities())
+        .map_err(|_| AppError::BadRequest("invalid sealed".to_owned()))?;
+    let Some(payload) = github::verify_request(sealed.webhook_secret(), &headers, &body)? else {
+        return Ok("Ignored");
+    };
+    if !payload.is_allowed(&query.allowed_workflows) {
+        return Ok("Ignored");
+    }
+    sealed.target.verify(payload.repository_id())?;
+    let Some(status) = payload.to_commit_status() else {
+        return Ok("Ignored");
+    };
+    relay::relay(
+        &sealed.target,
+        payload.head_sha(),
+        &status,
+        state.http_client(),
+    )
+    .await?;
+    Ok("OK")
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use super::*;
+
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     use age::pq::Identity;
     use axum::{
@@ -119,18 +176,15 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::{
-        github::{
-            OidcClaims,
-            tests::{MOCK_COMMIT_SHA, MOCK_KID, MOCK_REPO, TestIssuer},
+        github::tests::{
+            MOCK_COMMIT_SHA, MOCK_REPO, MOCK_WORKFLOW_NAME, mock_headers, mock_webhook, sign,
         },
-        routes::build_router,
         sealed::{SealedTarget, tests::MOCK_FORGEJO_TOKEN},
         state::AppState,
     };
 
     const MOCK_FORGEJO_HOST: &str = "forgejo.test.local";
-    const MOCK_RELAY_CONTEXT: &str = "github/ubuntu-latest/linux-x64";
-    const MOCK_RELAY_DESCRIPTION: &str = "description";
+    const MOCK_RELAY_HOST: &str = "relay.test.local";
 
     #[derive(Debug, PartialEq)]
     struct ReceivedRequest {
@@ -140,6 +194,21 @@ mod tests {
     }
 
     type Received = Arc<Mutex<Vec<ReceivedRequest>>>;
+
+    impl ReceivedRequest {
+        fn mock_success() -> Self {
+            Self {
+                path: format!("/api/v1/repos/{MOCK_REPO}/statuses/{MOCK_COMMIT_SHA}"),
+                token: MOCK_FORGEJO_TOKEN.to_owned(),
+                body: json!({
+                    "state": "success",
+                    "context": "github/Mock Test/test (runner_name)",
+                    "description": "Passed",
+                    "target_url": "https://github.com/sunoru/ci-status-relay/actions/runs/456/job/123",
+                }),
+            }
+        }
+    }
 
     /// A fake forgejo server. Returns the HTTP client and the vector of received data.
     async fn mock_forgejo(response_status: StatusCode) -> (reqwest::Client, Received) {
@@ -184,16 +253,18 @@ mod tests {
     async fn post(
         router: &axum::Router,
         uri: &str,
-        token: &str,
-        body: Value,
+        headers: &[(&str, &str)],
+        body: String,
     ) -> (StatusCode, String) {
-        let request = Request::builder()
+        let mut request = Request::builder()
             .method("POST")
             .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(Body::from(body.to_string()))
-            .expect("valid request");
+            .header(header::HOST, MOCK_RELAY_HOST)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in headers {
+            request = request.header(*k, *v);
+        }
+        let request = request.body(Body::from(body)).expect("valid request");
         let response = router.clone().oneshot(request).await.expect("response");
         let status = response.status();
         let body = response
@@ -206,102 +277,156 @@ mod tests {
         (status, body)
     }
 
-    async fn seal_and_relay(
-        jwt: String,
-        issuer: &TestIssuer,
-        response_status: StatusCode,
-    ) -> (StatusCode, Received) {
-        let (http_client, received) = mock_forgejo(response_status).await;
-        let state = AppState::new(vec![Identity::generate()], http_client, issuer.verifier())
-            .expect("valid state");
-        let router = build_router(Arc::new(state));
+    fn ok(body: &str) -> (StatusCode, String) {
+        (StatusCode::OK, body.to_owned())
+    }
 
-        // Seal
-        let target =
-            SealedTarget::mock_custom("forgejo_url", &format!("https://{MOCK_FORGEJO_HOST}"))
-                .expect("valid target");
-        let (status, sealed) = post(
-            &router,
-            "/seal",
-            "",
-            serde_json::to_value(target).expect("serializable"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(!sealed.is_empty());
+    struct TestServer {
+        router: axum::Router,
+        payload_url: Url,
+        secret: SecretString,
+        received: Received,
+    }
 
-        // Relay
-        let (status, _) = post(
-            &router,
-            "/",
-            &jwt,
-            json!({
-                "sealed": sealed,
-                "state": "success",
-                "context": MOCK_RELAY_CONTEXT,
-                "description": MOCK_RELAY_DESCRIPTION,
-            }),
-        )
-        .await;
+    impl TestServer {
+        async fn new(forgejo_status: StatusCode) -> Self {
+            let (http_client, received) = mock_forgejo(forgejo_status).await;
+            let state =
+                AppState::new(vec![Identity::generate()], http_client).expect("valid state");
+            let router = build_router(Arc::new(state));
+            // Seal
+            let target =
+                SealedTarget::mock_custom("forgejo_url", &format!("https://{MOCK_FORGEJO_HOST}"))
+                    .expect("valid target");
+            let (status, seal_response) = post(
+                &router,
+                "/seal",
+                &[],
+                serde_json::to_string(&target).expect("serializable"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let seal_response = serde_json::from_str::<Value>(&seal_response).expect("valid json");
+            let seal_response = seal_response.as_object().expect("object");
+            let payload_url: Url = seal_response
+                .get("payload_url")
+                .expect("has payload_url")
+                .as_str()
+                .expect("str")
+                .parse()
+                .expect("valid url");
+            let sealed = payload_url
+                .query_pairs()
+                .find(|(k, _)| k == "sealed")
+                .expect("has sealed in query")
+                .1;
+            let secret = seal_response
+                .get("secret")
+                .expect("has secret")
+                .as_str()
+                .expect("str");
+            assert!(!sealed.is_empty());
+            assert!(!secret.is_empty());
+            Self {
+                router,
+                payload_url,
+                secret: SecretString::from(secret),
+                received,
+            }
+        }
 
-        (status, received)
+        async fn send(&self, webhook: &Value) -> (StatusCode, String) {
+            let body = webhook.to_string();
+            let signature = sign(&self.secret, body.as_bytes());
+            let headers = mock_headers("workflow_job", Some(&signature));
+            post(&self.router, self.payload_url.as_str(), &headers, body).await
+        }
+
+        async fn send_success(&self) -> (StatusCode, String) {
+            self.send(&mock_webhook("completed", Some("success"))).await
+        }
+
+        fn lock_received(&self) -> MutexGuard<'_, Vec<ReceivedRequest>> {
+            self.received.lock().expect("not poinsoned")
+        }
     }
 
     #[tokio::test]
     async fn workflow() {
-        let issuer = TestIssuer::new();
-        let claims = OidcClaims::mock_json();
-        let jwt = issuer.sign(MOCK_KID, &claims);
-        let (status, received) = seal_and_relay(jwt.clone(), &issuer, StatusCode::CREATED).await;
-        assert_eq!(status, StatusCode::OK);
-        let received = received.lock().expect("not poisoned");
-        let r = ReceivedRequest {
-            path: format!("/api/v1/repos/{MOCK_REPO}/statuses/{MOCK_COMMIT_SHA}"),
-            token: MOCK_FORGEJO_TOKEN.to_owned(),
-            body: json!({
-                "state": "success",
-                "context": MOCK_RELAY_CONTEXT,
-                "description": MOCK_RELAY_DESCRIPTION,
-                "target_url": "https://github.com/sunoru/ci-status-relay/actions/runs/123/attempts/1",
-            }),
-        };
-        assert_eq!(received.as_slice(), [r]);
+        let server = TestServer::new(StatusCode::CREATED).await;
+        assert_eq!(server.send_success().await, ok("OK"));
+        let received = server.received.lock().expect("not poisoned");
+        assert_eq!(received.as_slice(), [ReceivedRequest::mock_success()]);
+    }
+
+    #[tokio::test]
+    async fn filtered() {
+        let mut server = TestServer::new(StatusCode::CREATED).await;
+        server
+            .payload_url
+            .query_pairs_mut()
+            .append_pair("workflow", "Other");
+        assert_eq!(server.send_success().await, ok("Ignored"));
+        assert!(server.lock_received().is_empty());
+
+        server
+            .payload_url
+            .query_pairs_mut()
+            .append_pair("workflow", MOCK_WORKFLOW_NAME);
+        assert_eq!(server.send_success().await, ok("OK"));
+        assert_eq!(
+            server.lock_received().as_slice(),
+            [ReceivedRequest::mock_success()]
+        );
+    }
+
+    #[tokio::test]
+    async fn ignored_action() {
+        let server = TestServer::new(StatusCode::CREATED).await;
+        let response = server.send(&mock_webhook("in_progress", None)).await;
+        assert_eq!(response, ok("Ignored"));
+        assert!(server.lock_received().is_empty());
     }
 
     #[tokio::test]
     async fn reject_invalid_repo_id() {
-        let issuer = TestIssuer::new();
-        let mut claims = OidcClaims::mock_json();
-        claims["repository_id"] = "123".into();
-        let jwt = issuer.sign(MOCK_KID, &claims);
-        let (status, received) = seal_and_relay(jwt.clone(), &issuer, StatusCode::CREATED).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(received.lock().expect("not poisoned").is_empty());
+        let server = TestServer::new(StatusCode::CREATED).await;
+        let mut webhook = mock_webhook("completed", Some("success"));
+        webhook["repository"]["id"] = 123.into();
+        assert_eq!(server.send(&webhook).await.0, StatusCode::BAD_REQUEST);
+        assert!(server.lock_received().is_empty());
     }
 
     #[tokio::test]
-    async fn reject_invalid_jwt() {
-        let issuer = TestIssuer::new();
-        let jwt = "invalid-jwt";
-        let (status, received) = seal_and_relay(jwt.to_owned(), &issuer, StatusCode::CREATED).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(received.lock().expect("not poisoned").is_empty());
+    async fn reject_invalid_secret() {
+        let mut server = TestServer::new(StatusCode::CREATED).await;
+        server.secret = "wrong".into();
+        assert_eq!(server.send_success().await.0, StatusCode::UNAUTHORIZED);
+        assert!(server.lock_received().is_empty());
+    }
+
+    #[tokio::test]
+    async fn truncate_name_too_long() {
+        let server = TestServer::new(StatusCode::CREATED).await;
+        let mut webhook = mock_webhook("completed", Some("success"));
+        // Use a non-ascii unicode character to ensure it's not truncated in the middle of a character.
+        webhook["workflow_job"]["name"] = "烫".repeat(100).into();
+        assert_eq!(server.send(&webhook).await.0, StatusCode::OK);
+        assert_eq!(server.lock_received().len(), 1);
     }
 
     #[tokio::test]
     async fn forgejo_error() {
-        let issuer = TestIssuer::new();
-        let claims = OidcClaims::mock_json();
-        let jwt = issuer.sign(MOCK_KID, &claims);
         for (forgejo_status, expected_status) in [
             (StatusCode::UNAUTHORIZED, StatusCode::BAD_REQUEST),
             (StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST),
             (StatusCode::INTERNAL_SERVER_ERROR, StatusCode::BAD_GATEWAY),
             (StatusCode::FOUND, StatusCode::BAD_REQUEST),
         ] {
-            let (status, received) = seal_and_relay(jwt.clone(), &issuer, forgejo_status).await;
+            let server = TestServer::new(forgejo_status).await;
+            let (status, _) = server.send_success().await;
             assert_eq!(status, expected_status, "forgejo returned {forgejo_status}");
-            assert_eq!(received.lock().expect("not poisoned").len(), 1);
+            assert_eq!(server.lock_received().len(), 1);
         }
     }
 }
