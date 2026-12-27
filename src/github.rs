@@ -46,12 +46,20 @@ enum WorkflowConclusion {
 }
 
 #[derive(Debug, Deserialize)]
+struct WorkflowJobStep {
+    number: u32,
+    status: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct WorkflowJob {
     workflow_name: Option<String>,
     head_sha: String,
     html_url: String,
     conclusion: Option<WorkflowConclusion>,
     name: String,
+    #[serde(default)]
+    steps: Vec<WorkflowJobStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,29 +80,33 @@ const HEADER_SIGNATURE: &str = "X-Hub-Signature-256";
 const SIGNATURE_PREFIX: &str = "sha256=";
 
 impl WebhookPayload {
+    fn is_first_step_running(&self) -> bool {
+        self.workflow_job
+            .steps
+            .iter()
+            .any(|step| step.number == 1 && step.status == "in_progress")
+    }
+
     /// Returns (status, description). `None` means ignore.
     fn to_state_description(&self) -> Option<(ForgejoCommitStatusState, &str)> {
+        use ForgejoCommitStatusState::*;
         match self.action {
-            WebhookAction::Queued | WebhookAction::Waiting => {
-                Some((ForgejoCommitStatusState::Pending, "Pending"))
-            }
+            WebhookAction::Queued | WebhookAction::Waiting => Some((Pending, "Pending")),
             WebhookAction::Completed => Some(match &self.workflow_job.conclusion {
-                Some(WorkflowConclusion::Success) => (ForgejoCommitStatusState::Success, "Passed"),
-                Some(WorkflowConclusion::Failure) => (ForgejoCommitStatusState::Failure, "Failed"),
-                Some(WorkflowConclusion::Cancelled) => {
-                    (ForgejoCommitStatusState::Error, "Cancelled")
-                }
-                Some(WorkflowConclusion::Skipped) => (ForgejoCommitStatusState::Skipped, "Skipped"),
-                Some(WorkflowConclusion::Neutral) => (ForgejoCommitStatusState::Skipped, "Neutral"),
-                Some(WorkflowConclusion::TimedOut) => {
-                    (ForgejoCommitStatusState::Failure, "Timed out")
-                }
-                Some(WorkflowConclusion::Unknown(conclusion)) => {
-                    (ForgejoCommitStatusState::Error, conclusion)
-                }
-                None => (ForgejoCommitStatusState::Error, "unknown"), // is usually unreachable
+                Some(WorkflowConclusion::Success) => (Success, "Passed"),
+                Some(WorkflowConclusion::Failure) => (Failure, "Failed"),
+                Some(WorkflowConclusion::Cancelled) => (Error, "Cancelled"),
+                Some(WorkflowConclusion::Skipped) => (Skipped, "Skipped"),
+                Some(WorkflowConclusion::Neutral) => (Skipped, "Neutral"),
+                Some(WorkflowConclusion::TimedOut) => (Failure, "Timed out"),
+                Some(WorkflowConclusion::Unknown(conclusion)) => (Error, conclusion),
+                None => (Error, "unknown"), // is usually unreachable
             }),
-            WebhookAction::InProgress | WebhookAction::Unknown(_) => None, // ignore
+            WebhookAction::InProgress if self.is_first_step_running() => {
+                Some((Pending, "Has started running"))
+            }
+            WebhookAction::InProgress => None,
+            WebhookAction::Unknown(_) => None, // ignore
         }
     }
 
@@ -342,5 +354,14 @@ pub(crate) mod tests {
                 "{action} {conclusion:?}"
             );
         }
+
+        let mut webhook = mock_webhook("in_progress", None);
+        webhook["workflow_job"]["steps"] = json!([{"number": 1, "status": "in_progress"}]);
+        let payload: WebhookPayload = serde_json::from_value(webhook).expect("valid payload");
+        assert_eq!(
+            payload.to_state_description(),
+            Some((Pending, "Has started running")),
+            "in_progress for the first time"
+        );
     }
 }

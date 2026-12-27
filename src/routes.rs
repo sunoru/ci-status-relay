@@ -385,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn ignored_action() {
         let server = TestServer::new(StatusCode::CREATED).await;
-        let response = server.send(&mock_webhook("in_progress", None)).await;
+        let response = server.send(&mock_webhook("unknown_action", None)).await;
         assert_eq!(response, ok("Ignored"));
         assert!(server.lock_received().is_empty());
     }

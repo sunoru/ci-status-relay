@@ -22,7 +22,7 @@ You need a repository on Forgejo and a mirror of it on GitHub that runs GitHub A
 1. **Create a Forgejo access token** with the `write:repository` permission to your repository.
 
 2. **Find the ID of your GitHub repository.** It's the top-level `id` field in
-`https://api.github.com/repos/OWNER/REPO`. You can also fetch it with
+   `https://api.github.com/repos/OWNER/REPO`. You can also fetch it with
 
 ```bash
 GITHUB_REPO=owner/repo # replace by your own repo name.
@@ -30,7 +30,7 @@ curl https://api.github.com/repos/$GITHUB_REPO | jq .id
 ```
 
 3. **Seal your token** with the form https://ci-status-relay.sunoru.com/seal or directly send a POST request
-to the `seal` API:
+   to the `seal` API:
 
 ```bash
 GITHUB_REPO_ID= # fill in the ID you found above
@@ -54,12 +54,12 @@ EOF
 
 4. **Add a webhook** in your GitHub repository. Go to repo Settings -> Webhooks -> Add webhook:
 
-   | Field | Value |
-   |---|---|
-   | Payload URL | the `payload_url` |
-   | Content type | `application/json` |
-   | Secret | the `secret` |
-   | Events | "Let me select individual events" -> only **Workflow jobs** |
+   | Field        | Value                                                       |
+   | ------------ | ----------------------------------------------------------- |
+   | Payload URL  | the `payload_url`                                           |
+   | Content type | `application/json`                                          |
+   | Secret       | the `secret`                                                |
+   | Events       | "Let me select individual events" -> only **Workflow jobs** |
 
 > [!NOTE]
 > To avoid the same workflows are run on both platforms, it's recommended to disable Actions on the Forgejo
@@ -78,6 +78,17 @@ By default, the statuses of all workflows are relayed. If you want to specify on
 &workflow=Test&workflow=Build%20Docs
 ```
 
+### Statuses
+
+| GitHub                                             | Forgejo             |
+| -------------------------------------------------- | ------------------- |
+| `queued`, `waiting`                                | `pending` (waiting) |
+| `in_progress` when the first step is `in_progress` | `pending` (started) |
+| `success`                                          | `success`           |
+| `failure`, `timed_out`                             | `failure`           |
+| `cancelled`                                        | `error`             |
+| `skipped`, `neutral`                               | `skipped`           |
+
 ## Deploy for self-hosting
 
 There are mainly two ways to deploy this relay server, using the [released docker image](https://codeberg.org/sunoru/-/packages/container/ci-status-relay), or build from the source.
@@ -85,12 +96,14 @@ There are mainly two ways to deploy this relay server, using the [released docke
 ### Deploy with docker
 
 To run a relay server, you first need to generate a secret key that will be used to encrypt and decrypt data:
+
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" \
     codeberg.org/sunoru/ci-status-relay:v0.3 --keys /data/keys.txt keygen
 ```
 
 And the server can be started with:
+
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -p 127.0.0.1:9774:9774 \
     -v "$PWD/keys.txt:/run/secrets/keys.txt:ro" \
