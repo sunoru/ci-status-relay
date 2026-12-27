@@ -1,13 +1,40 @@
-use std::{num::ParseIntError, sync::LazyLock};
+use std::{num::ParseIntError, str::FromStr, sync::LazyLock};
 
-use age::pq::{Identity, Recipient};
 use anyhow::anyhow;
 use base64::prelude::*;
+use chacha20poly1305::{
+    AeadInOut, XChaCha20Poly1305, XNonce,
+    aead::{Generate, Key},
+};
+use hmac::KeyInit;
 use regex::Regex;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
+
+pub(crate) struct SealingKey(XChaCha20Poly1305);
+
+impl SealingKey {
+    /// Returns a cipher and the secret key.
+    pub(crate) fn generate() -> (Self, SecretString) {
+        let key = Key::<XChaCha20Poly1305>::generate();
+        let key_string = hex::encode(key);
+        (Self(XChaCha20Poly1305::new(&key)), key_string.into())
+    }
+}
+
+impl FromStr for SealingKey {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bytes = hex::decode(s)?;
+        let arr: [u8; 32] = bytes.as_slice().try_into()?;
+        let key = arr.into();
+        Ok(Self(XChaCha20Poly1305::new(&key)))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -210,28 +237,38 @@ impl SealedPayload {
         &self.webhook_secret.0
     }
 
+    const BUFFER_SIZE: usize = 4096;
+
     /// Seals self into a base64-encoded String
     ///
     /// All errors are internal.
-    pub(crate) fn seal(self, recipient: &Recipient) -> anyhow::Result<String> {
-        let encryptor =
-            age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))?;
-        let mut output = Vec::new();
-        let mut writer = encryptor.wrap_output(&mut output)?;
-        serde_json::to_writer(&mut writer, &self)?;
-        writer.finish()?;
-        let sealed = BASE64_URL_SAFE_NO_PAD.encode(output);
+    pub(crate) fn seal(self, key: &SealingKey) -> anyhow::Result<String> {
+        let nonce = XNonce::generate();
+        let mut output = Zeroizing::new(Vec::with_capacity(Self::BUFFER_SIZE));
+        serde_json::to_writer(&mut *output, &self)?;
+        key.0.encrypt_in_place(&nonce, b"", &mut *output)?;
+        let sealed = BASE64_URL_SAFE_NO_PAD.encode([&nonce[..], &output[..]].concat());
         Ok(sealed)
     }
 
     /// Parses a base64-encoded String into self
     ///
     /// All errors will be returned as BadRequest.
-    pub(crate) fn parse(sealed: String, identities: &[Identity]) -> anyhow::Result<Self> {
+    pub(crate) fn parse(sealed: String, keys: &[SealingKey]) -> anyhow::Result<Self> {
         let input = BASE64_URL_SAFE_NO_PAD.decode(sealed)?;
-        let decryptor = age::Decryptor::new(&input[..])?;
-        let reader = decryptor.decrypt(identities.iter().map(|id| id as &dyn age::Identity))?;
-        Ok(serde_json::from_reader(reader)?)
+        const NONCE_LEN: usize = size_of::<XNonce>(); // 24
+        let (nonce, ciphertext) = input
+            .split_first_chunk::<NONCE_LEN>()
+            .ok_or_else(|| anyhow!("input too short"))?;
+        let nonce: XNonce = (*nonce).into();
+        let mut buffer = Zeroizing::new(ciphertext.to_vec());
+        for key in keys.iter().rev() {
+            if key.0.decrypt_in_place(&nonce, b"", &mut *buffer).is_ok() {
+                return Ok(serde_json::from_slice(&buffer)?);
+            }
+        }
+
+        Err(anyhow!("failed to decrypt"))
     }
 }
 
@@ -319,12 +356,11 @@ pub(crate) mod tests {
 
     #[test]
     fn seal_parse() {
-        let id1 = Identity::generate();
-        let id2 = Identity::generate();
-        let re1 = id1.to_public();
+        let (id1, _) = SealingKey::generate();
+        let (id2, _) = SealingKey::generate();
         let payload = SealedPayload::new(SealedTarget::mock());
         let original_secret = payload.webhook_secret().expose_secret().to_owned();
-        let sealed = payload.seal(&re1).expect("sealed");
+        let sealed = payload.seal(&id1).expect("sealed");
 
         let decrypted = SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id1))
             .expect("decrypt for self");

@@ -29,7 +29,6 @@ pub(crate) fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
         .route("/", get(home))
         .route("/seal", get(seal_form).post(seal))
-        .route("/recipient", get(get_recipient))
         .route("/webhook", post(webhook))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer((
@@ -96,6 +95,8 @@ impl Serialize for SealResponse {
     }
 }
 
+const PAYLOAD_URL_MAX_LENGTH: usize = 1024;
+
 async fn seal(
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
@@ -103,7 +104,7 @@ async fn seal(
 ) -> AppResult<Json<SealResponse>> {
     let payload = SealedPayload::new(target);
     let secret = payload.webhook_secret().clone();
-    let sealed = payload.seal(state.recipient())?;
+    let sealed = payload.seal(state.latest_key())?;
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -111,15 +112,16 @@ async fn seal(
     let payload_url =
         Url::parse_with_params(&format!("https://{host}/webhook"), [("sealed", &sealed)])
             .map_err(|_| AppError::BadRequest("invalid host".to_owned()))?;
+    if payload_url.as_str().len() > PAYLOAD_URL_MAX_LENGTH {
+        return Err(AppError::BadRequest(
+            "payload URL is too long for GitHub".to_owned(),
+        ));
+    }
     Ok(SealResponse {
         payload_url,
         secret,
     }
     .into())
-}
-
-async fn get_recipient(State(state): State<Arc<AppState>>) -> String {
-    state.recipient().to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,7 +137,7 @@ async fn webhook(
     Query(query): Query<WebhookQuery>,
     body: Bytes,
 ) -> AppResult<&'static str> {
-    let sealed = SealedPayload::parse(query.sealed, state.identities())
+    let sealed = SealedPayload::parse(query.sealed, state.keys())
         .map_err(|_| AppError::BadRequest("invalid sealed".to_owned()))?;
     let Some(payload) = github::verify_request(sealed.webhook_secret(), &headers, &body)? else {
         return Ok("Ignored");
@@ -163,7 +165,6 @@ mod tests {
 
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use age::pq::Identity;
     use axum::{
         Json,
         body::Body,
@@ -179,7 +180,7 @@ mod tests {
         github::tests::{
             MOCK_COMMIT_SHA, MOCK_REPO, MOCK_WORKFLOW_NAME, mock_headers, mock_webhook, sign,
         },
-        sealed::{SealedTarget, tests::MOCK_FORGEJO_TOKEN},
+        sealed::{SealedTarget, SealingKey, tests::MOCK_FORGEJO_TOKEN},
         state::AppState,
     };
 
@@ -292,7 +293,7 @@ mod tests {
         async fn new(forgejo_status: StatusCode) -> Self {
             let (http_client, received) = mock_forgejo(forgejo_status).await;
             let state =
-                AppState::new(vec![Identity::generate()], http_client).expect("valid state");
+                AppState::new(vec![SealingKey::generate().0], http_client).expect("valid state");
             let router = build_router(Arc::new(state));
             // Seal
             let target =
@@ -315,6 +316,7 @@ mod tests {
                 .expect("str")
                 .parse()
                 .expect("valid url");
+            assert!(payload_url.as_str().len() <= PAYLOAD_URL_MAX_LENGTH);
             let sealed = payload_url
                 .query_pairs()
                 .find(|(k, _)| k == "sealed")
