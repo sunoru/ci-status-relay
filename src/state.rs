@@ -9,22 +9,21 @@ use age::pq::{Identity, Recipient};
 use anyhow::anyhow;
 use reqwest::redirect;
 
-use crate::{dns::PublicResolver, github};
+use crate::dns::PublicResolver;
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+// Needs to be smaller than 10 since that's Github's webhook timeout limit.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(7);
 
 pub(crate) struct AppState {
     identities: Vec<Identity>,
     recipient: Recipient,
     http_client: reqwest::Client,
-    github_oidc_verifier: github::OidcVerifier,
 }
 
 impl AppState {
     pub(crate) fn new(
         identities: Vec<Identity>,
         http_client: reqwest::Client,
-        github_oidc_verifier: github::OidcVerifier,
     ) -> anyhow::Result<Self> {
         let recipient = identities
             .iter()
@@ -36,7 +35,6 @@ impl AppState {
             identities,
             recipient,
             http_client,
-            github_oidc_verifier,
         })
     }
 
@@ -62,8 +60,7 @@ impl AppState {
             .no_proxy()
             .dns_resolver(PublicResolver)
             .build()?;
-        let github_oidc_verifier = github::OidcVerifier::from_github(&http_client).await?;
-        Self::new(identities, http_client, github_oidc_verifier)
+        Self::new(identities, http_client)
     }
 
     pub(crate) fn identities(&self) -> &Vec<Identity> {
@@ -72,10 +69,6 @@ impl AppState {
 
     pub(crate) fn recipient(&self) -> &Recipient {
         &self.recipient
-    }
-
-    pub(crate) fn github_oidc_verifier(&self) -> &github::OidcVerifier {
-        &self.github_oidc_verifier
     }
 
     pub(crate) fn http_client(&self) -> &reqwest::Client {

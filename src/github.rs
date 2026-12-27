@@ -1,267 +1,346 @@
-use std::time::Duration;
+use axum::http::HeaderMap;
+use hmac::{Hmac, KeyInit, Mac};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use sha2::Sha256;
 
-use anyhow::anyhow;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
-use serde::{Deserialize, Serialize};
-use tokio::{sync::RwLock, time::Instant};
+use crate::{
+    error::{AppError, AppResult},
+    relay::{ForgejoCommitStatus, ForgejoCommitStatusState},
+};
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct OidcClaims {
-    sha: String,
-    repository: String,
-    repository_id: String,
-    run_id: String,
-    run_attempt: String,
+fn verify_signature(secret: &SecretString, body: &[u8], signature: &str) -> anyhow::Result<()> {
+    let key = secret.expose_secret().as_bytes();
+    let expected = hex::decode(signature)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)?;
+    mac.update(body);
+    mac.verify_slice(&expected)?;
+    Ok(())
 }
 
-struct JwksCache {
-    jwks: JwkSet,
-    last_fetched_at: Instant,
+// For webhook payload, only useful fields are defined here.
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WebhookAction {
+    Queued,
+    Waiting,
+    InProgress,
+    Completed,
+    #[allow(unused)]
+    #[serde(untagged)]
+    Unknown(String),
 }
 
-pub(crate) struct OidcVerifier {
-    http_client: reqwest::Client,
-    jwks_cache: RwLock<JwksCache>,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkflowConclusion {
+    Success,
+    Failure,
+    Cancelled,
+    Skipped,
+    Neutral,
+    TimedOut,
+    #[serde(untagged)]
+    Unknown(String),
 }
 
-const JWT_ALGORITHM: Algorithm = Algorithm::RS256;
-const JWT_ISSUER: &str = "https://token.actions.githubusercontent.com";
-const JWT_AUDIENCE: &str = "ci-status-relay";
-const JWT_REQUIRED_SPEC_CLAIMS: [&str; 3] = ["aud", "iss", "exp"];
-const JWT_LEEWAY: u64 = 60; // 1 min
-
-fn jwt_validation() -> Validation {
-    let mut v = Validation::new(JWT_ALGORITHM);
-    v.set_issuer(&[JWT_ISSUER]);
-    v.set_audience(&[JWT_AUDIENCE]);
-    v.set_required_spec_claims(&JWT_REQUIRED_SPEC_CLAIMS);
-    v.leeway = JWT_LEEWAY;
-    v
+#[derive(Debug, Deserialize)]
+struct WorkflowJob {
+    workflow_name: Option<String>,
+    head_sha: String,
+    html_url: String,
+    conclusion: Option<WorkflowConclusion>,
+    name: String,
 }
 
-const JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
-
-async fn fetch_jwks(http_client: &reqwest::Client) -> Result<JwkSet, reqwest::Error> {
-    http_client
-        .get(JWKS_URL)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
+#[derive(Debug, Deserialize)]
+struct Repository {
+    id: u64,
 }
 
-const FETCH_INTERVAL: Duration = Duration::from_mins(1); // Fetch at most once per minute.
+#[derive(Debug, Deserialize)]
+pub(crate) struct WebhookPayload {
+    action: WebhookAction,
+    workflow_job: WorkflowJob,
+    repository: Repository,
+}
 
-impl JwksCache {
-    async fn refetch(&mut self, http_client: &reqwest::Client) -> anyhow::Result<()> {
-        if self.last_fetched_at.elapsed() > FETCH_INTERVAL {
-            // `last_fetched_at` needs to set before `jwks` for cases where github is down.
-            self.last_fetched_at = Instant::now();
-            self.jwks = fetch_jwks(http_client).await?;
+const ALLOWED_GITHUB_EVENT: &str = "workflow_job";
+const HEADER_EVENT: &str = "X-Github-Event";
+const HEADER_SIGNATURE: &str = "X-Hub-Signature-256";
+const SIGNATURE_PREFIX: &str = "sha256=";
+
+impl WebhookPayload {
+    /// Returns (status, description). `None` means ignore.
+    fn to_state_description(&self) -> Option<(ForgejoCommitStatusState, &str)> {
+        match self.action {
+            WebhookAction::Queued | WebhookAction::Waiting => {
+                Some((ForgejoCommitStatusState::Pending, "Pending"))
+            }
+            WebhookAction::Completed => Some(match &self.workflow_job.conclusion {
+                Some(WorkflowConclusion::Success) => (ForgejoCommitStatusState::Success, "Passed"),
+                Some(WorkflowConclusion::Failure) => (ForgejoCommitStatusState::Failure, "Failed"),
+                Some(WorkflowConclusion::Cancelled) => {
+                    (ForgejoCommitStatusState::Error, "Cancelled")
+                }
+                Some(WorkflowConclusion::Skipped) => (ForgejoCommitStatusState::Skipped, "Skipped"),
+                Some(WorkflowConclusion::Neutral) => (ForgejoCommitStatusState::Skipped, "Neutral"),
+                Some(WorkflowConclusion::TimedOut) => {
+                    (ForgejoCommitStatusState::Failure, "Timed out")
+                }
+                Some(WorkflowConclusion::Unknown(conclusion)) => {
+                    (ForgejoCommitStatusState::Error, conclusion)
+                }
+                None => (ForgejoCommitStatusState::Error, "unknown"), // is usually unreachable
+            }),
+            WebhookAction::InProgress | WebhookAction::Unknown(_) => None, // ignore
         }
-        Ok(())
     }
 
-    async fn new(http_client: &reqwest::Client) -> anyhow::Result<Self> {
-        Ok(JwksCache {
-            jwks: fetch_jwks(http_client).await?,
-            last_fetched_at: Instant::now(),
-        })
+    pub(crate) fn to_commit_status(&self) -> Option<ForgejoCommitStatus> {
+        let (state, description) = self.to_state_description()?;
+        let workflow_name = self
+            .workflow_job
+            .workflow_name
+            .clone()
+            .map_or_default(|s| format!("{s}/"));
+        let name = self.workflow_job.name.clone();
+        let context = format!("github/{workflow_name}{name}");
+        let description = description.to_owned();
+        let target_url = self.workflow_job.html_url.clone();
+        Some(ForgejoCommitStatus::new(
+            context,
+            description,
+            state,
+            target_url,
+        ))
+    }
+
+    pub(crate) fn is_allowed(&self, allowed_workflows: &[String]) -> bool {
+        allowed_workflows.is_empty()
+            || self
+                .workflow_job
+                .workflow_name
+                .as_ref()
+                .is_some_and(|name| allowed_workflows.contains(name))
+    }
+
+    pub(crate) fn repository_id(&self) -> u64 {
+        self.repository.id
+    }
+
+    pub(crate) fn head_sha(&self) -> &str {
+        &self.workflow_job.head_sha
     }
 }
 
-impl OidcVerifier {
-    pub(crate) async fn from_github(http_client: &reqwest::Client) -> anyhow::Result<Self> {
-        let jwks_cache = RwLock::new(JwksCache::new(http_client).await?);
-        Ok(Self {
-            http_client: http_client.clone(), // It's an `Arc` under the hood
-            jwks_cache,
-        })
+pub(crate) fn verify_request(
+    secret: &SecretString,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Option<WebhookPayload>> {
+    let signature = headers
+        .get(HEADER_SIGNATURE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Unauthorized("No signature".to_owned()))?;
+    let signature = signature
+        .strip_prefix(SIGNATURE_PREFIX)
+        .ok_or_else(|| AppError::BadRequest("unknown signature".to_owned()))?;
+    verify_signature(secret, body, signature)
+        .map_err(|_| AppError::Unauthorized("cannot verify request".to_owned()))?;
+    if headers.get(HEADER_EVENT).and_then(|v| v.to_str().ok()) != Some(ALLOWED_GITHUB_EVENT) {
+        return Ok(None);
     }
-
-    // Not `find_jwk` so we can avoid cloning `Jwk`s.
-    async fn find_decoding_key(&self, kid: &str) -> anyhow::Result<DecodingKey> {
-        if let Some(jwk) = self.jwks_cache.read().await.jwks.find(kid) {
-            return Ok(DecodingKey::from_jwk(jwk)?);
-        }
-        let mut cache = self.jwks_cache.write().await;
-        // Another request may have refetched during waiting for the lock.
-        if cache.jwks.find(kid).is_none() {
-            cache.refetch(&self.http_client).await?;
-        }
-        let jwk = cache
-            .jwks
-            .find(kid)
-            .ok_or_else(|| anyhow!("kid {kid} not found"))?;
-        Ok(DecodingKey::from_jwk(jwk)?)
-    }
-
-    pub(crate) async fn verify(&self, jwt: &str) -> anyhow::Result<OidcClaims> {
-        let header = jsonwebtoken::decode_header(jwt)?;
-        let kid = header
-            .kid
-            .ok_or_else(|| anyhow!("header should have kid"))?;
-        let key = self.find_decoding_key(&kid).await?;
-        let validation = jwt_validation();
-        let claims = jsonwebtoken::decode::<OidcClaims>(jwt, &key, &validation)?.claims;
-        Ok(claims)
-    }
-}
-
-impl OidcClaims {
-    pub(crate) fn repository_id(&self) -> &str {
-        &self.repository_id
-    }
-
-    pub(crate) fn run_url(&self) -> String {
-        format!(
-            "https://github.com/{}/actions/runs/{}/attempts/{}",
-            self.repository, self.run_id, self.run_attempt
-        )
-    }
-
-    pub(crate) fn sha(&self) -> &str {
-        &self.sha
-    }
+    let payload: WebhookPayload = serde_json::from_slice(body)
+        .map_err(|_| AppError::BadRequest("invalid payload".to_owned()))?;
+    Ok(Some(payload))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fmt::Debug;
-
     use crate::sealed::tests::MOCK_REPO_ID;
 
     use super::*;
 
-    use jsonwebtoken::{EncodingKey, Header, jwk::Jwk};
+    use axum::http::HeaderValue;
     use serde_json::json;
 
-    pub(crate) const MOCK_KID: &str = "testkid";
-    pub(crate) const MOCK_COMMIT_SHA: &str = "abc";
+    pub(crate) const MOCK_COMMIT_SHA: &str =
+        "ed03a18becb6ce2064b621b1423f12f3214f52b3424f909a4d957fb019b357c4";
     pub(crate) const MOCK_REPO: &str = "sunoru/ci-status-relay";
+    pub(crate) const MOCK_WORKFLOW_NAME: &str = "Mock Test";
 
-    pub(crate) struct TestIssuer {
-        key: EncodingKey,
+    pub(crate) fn mock_headers<'a>(
+        event_name: &'a str,
+        signature: Option<&'a str>,
+    ) -> Vec<(&'static str, &'a str)> {
+        let mut headers = vec![(HEADER_EVENT, event_name)];
+        if let Some(signature) = signature {
+            headers.push((HEADER_SIGNATURE, signature));
+        }
+        headers
+    }
+    pub(crate) fn mock_header_map(event_name: &str, signature: Option<&str>) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (k, v) in mock_headers(event_name, signature) {
+            map.insert(k, HeaderValue::from_str(v).expect("valid header value"));
+        }
+        map
     }
 
-    impl TestIssuer {
-        pub(crate) fn new() -> Self {
-            let pem = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
-                .expect("generated")
-                .serialize_pem();
-            Self {
-                key: EncodingKey::from_rsa_pem(pem.as_bytes()).expect("valid pem"),
+    pub(crate) fn sign(secret: &SecretString, body: &[u8]) -> String {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(secret.expose_secret().as_bytes()).expect("valid key");
+        mac.update(body);
+        format!(
+            "{SIGNATURE_PREFIX}{}",
+            hex::encode(mac.finalize().into_bytes())
+        )
+    }
+
+    pub(crate) fn mock_webhook(action: &str, conclusion: Option<&str>) -> serde_json::Value {
+        json!({
+            "action": action,
+            "workflow_job": {
+                // These IDs won't be used
+                "id": 123,
+                "run_id": 456,
+
+                "workflow_name": MOCK_WORKFLOW_NAME,
+                "head_sha": MOCK_COMMIT_SHA,
+                "html_url": "https://github.com/sunoru/ci-status-relay/actions/runs/456/job/123",
+                "conclusion": conclusion,
+                "name": "test (runner_name)",
+            },
+            "repository": {
+                "id": MOCK_REPO_ID
             }
-        }
-
-        pub(crate) fn verifier(&self) -> OidcVerifier {
-            let mut jwk = Jwk::from_encoding_key(&self.key, JWT_ALGORITHM).expect("valid key");
-            jwk.common.key_id = Some(MOCK_KID.to_owned());
-            OidcVerifier {
-                http_client: reqwest::Client::new(), // not used
-                jwks_cache: RwLock::new(JwksCache {
-                    jwks: JwkSet { keys: vec![jwk] },
-                    last_fetched_at: Instant::now(),
-                }),
-            }
-        }
-
-        pub(crate) fn sign(&self, kid: &str, claims: &serde_json::Value) -> String {
-            let mut header = Header::new(JWT_ALGORITHM);
-            header.kid = Some(kid.to_owned());
-            jsonwebtoken::encode(&header, claims, &self.key).expect("signed")
-        }
+        })
     }
 
-    impl OidcClaims {
-        pub(crate) fn mock_json() -> serde_json::Value {
-            json!({
-                "iss": JWT_ISSUER,
-                "aud": JWT_AUDIENCE,
-                "exp": jsonwebtoken::get_current_timestamp() + 300,
-                "sha": MOCK_COMMIT_SHA,
-                "repository": MOCK_REPO,
-                "repository_id": &MOCK_REPO_ID.to_string(),
-                "run_id": "123",
-                "run_attempt": "1",
-            })
-        }
-    }
+    #[test]
+    fn signature() {
+        // https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
+        let secret = SecretString::from("It's a Secret to Everybody");
+        let payload = "Hello, World!";
+        let body = payload.as_bytes();
+        let signature = "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
 
-    async fn verify_claims(
-        issuer: &TestIssuer,
-        claims_value: serde_json::Value,
-    ) -> anyhow::Result<OidcClaims> {
-        let jwt = issuer.sign(MOCK_KID, &claims_value);
-        issuer.verifier().verify(&jwt).await
-    }
-
-    #[tokio::test]
-    async fn verify() {
-        let issuer = TestIssuer::new();
-        let claims = verify_claims(&issuer, OidcClaims::mock_json())
-            .await
-            .expect("verify");
-        assert_eq!(claims.repository_id(), MOCK_REPO_ID.to_string());
+        assert!(verify_signature(&secret, body, signature).is_ok());
         assert_eq!(
-            claims.run_url(),
-            "https://github.com/sunoru/ci-status-relay/actions/runs/123/attempts/1"
+            sign(&secret, body),
+            format!("{SIGNATURE_PREFIX}{signature}")
         );
-        assert_eq!(claims.sha(), MOCK_COMMIT_SHA);
+        assert!(verify_signature(&secret, "wrong body".as_bytes(), signature).is_err());
+        assert!(verify_signature(&SecretString::from("unknown secret"), body, signature).is_err());
+
+        let mut signature_replaced_one = signature.to_owned();
+        signature_replaced_one.replace_range(0..1, "a");
+        assert!(verify_signature(&secret, body, &signature_replaced_one).is_err());
+
+        assert!(verify_signature(&secret, body, "not hex").is_err());
+        assert!(verify_signature(&secret, body, "").is_err());
     }
 
-    async fn check_invalid_claims<T: Debug + Serialize + ?Sized>(
-        issuer: &TestIssuer,
-        key: &str,
-        value: &T,
-    ) {
-        let mut claims_json = OidcClaims::mock_json();
-        let v = claims_json
-            .as_object_mut()
-            .expect("is an object")
-            .get_mut(key)
-            .expect("key exists");
-        *v = serde_json::to_value(value).expect("serializable");
-        assert!(
-            verify_claims(issuer, claims_json).await.is_err(),
-            "{key} = {value:?} should be invalid"
-        )
-    }
-
-    #[tokio::test]
-    async fn verify_invalid() {
-        let issuer = TestIssuer::new();
-
-        for (key, value) in [
-            ("iss", "https://other-issuer.com"),
-            ("aud", "other-audience"),
-        ] {
-            check_invalid_claims(&issuer, key, value).await;
+    #[test]
+    fn request_verification() {
+        let secret = SecretString::from("It's a Secret to Everybody");
+        let payload = mock_webhook("completed", Some("success"));
+        let body = serde_json::to_string(&payload).expect("serializable");
+        let signature = sign(&secret, body.as_bytes());
+        assert!(matches!(
+            verify_request(
+                &secret,
+                &mock_header_map("workflow_job", Some(&signature)),
+                body.as_bytes()
+            ),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            verify_request(
+                &secret,
+                &mock_header_map("ping", Some(&signature)),
+                body.as_bytes()
+            ),
+            Ok(None)
+        ));
+        assert!(matches!(
+            verify_request(&secret, &mock_header_map("ping", None), body.as_bytes()),
+            Err(AppError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            verify_request(
+                &secret,
+                &mock_header_map("workflow_job", None),
+                body.as_bytes()
+            ),
+            Err(AppError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            verify_request(
+                &secret,
+                &mock_header_map("workflow_job", Some(&signature[SIGNATURE_PREFIX.len()..])),
+                body.as_bytes()
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+        let invalid_body = "invalid payload";
+        assert!(matches!(
+            verify_request(
+                &secret,
+                &mock_header_map(
+                    "workflow_job",
+                    Some(&sign(&secret, invalid_body.as_bytes()))
+                ),
+                invalid_body.as_bytes()
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+        let wrong_signature = sign(&SecretString::from("other secret"), body.as_bytes());
+        for event in ["workflow_job", "ping"] {
+            assert!(
+                matches!(
+                    verify_request(
+                        &secret,
+                        &mock_header_map(event, Some(&wrong_signature)),
+                        body.as_bytes()
+                    ),
+                    Err(AppError::Unauthorized(_))
+                ),
+                "{event}"
+            );
         }
-        check_invalid_claims(&issuer, "exp", &serde_json::Value::Null).await;
-        check_invalid_claims(
-            &issuer,
-            "exp",
-            &(jsonwebtoken::get_current_timestamp() - 100),
-        )
-        .await;
     }
 
-    #[tokio::test]
-    async fn wrong_signature_or_kid() {
-        let issuer1 = TestIssuer::new();
-        let issuer2 = TestIssuer::new();
-        let claims = OidcClaims::mock_json();
-        let jwt = issuer2.sign(MOCK_KID, &claims);
-        assert!(
-            issuer1.verifier().verify(&jwt).await.is_err(),
-            "not signed by self"
-        );
-        let jwt = issuer1.sign("other-kid", &claims);
-        assert!(
-            issuer1.verifier().verify(&jwt).await.is_err(),
-            "unknown kid"
-        );
+    #[test]
+    fn to_relay_status() {
+        use ForgejoCommitStatusState::*;
+        for (action, conclusion, expected) in [
+            ("queued", None, Some((Pending, "Pending"))),
+            ("in_progress", None, None),
+            ("completed", Some("success"), Some((Success, "Passed"))),
+            (
+                "completed",
+                Some("something_new"),
+                Some((Error, "something_new")),
+            ),
+            ("something_new", None, None),
+            ("waiting", None, Some((Pending, "Pending"))),
+            ("completed", Some("failure"), Some((Failure, "Failed"))),
+            ("completed", Some("cancelled"), Some((Error, "Cancelled"))),
+            ("completed", Some("skipped"), Some((Skipped, "Skipped"))),
+            ("completed", Some("neutral"), Some((Skipped, "Neutral"))),
+            ("completed", Some("timed_out"), Some((Failure, "Timed out"))),
+            ("completed", None, Some((Error, "unknown"))),
+        ] {
+            let payload: WebhookPayload =
+                serde_json::from_value(mock_webhook(action, conclusion)).expect("valid payload");
+            assert_eq!(
+                payload.to_state_description(),
+                expected,
+                "{action} {conclusion:?}"
+            );
+        }
     }
 }

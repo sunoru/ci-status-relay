@@ -1,17 +1,16 @@
-use age::pq::Identity;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{AppError, AppResult},
-    github,
-    sealed::SealedPayload,
+    sealed::SealedTarget,
 };
 
 // https://codeberg.org/api/swagger#/repository/repoCreateStatus
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ForgejoCommitStatusState {
+pub(crate) enum ForgejoCommitStatusState {
     Pending,
     Success,
     Error,
@@ -20,97 +19,49 @@ enum ForgejoCommitStatusState {
     Skipped,
 }
 
-const REQUIRED_CONTEXT_PREFIX: &str = "github/";
 const MAX_CONTEXT_LENGTH: usize = 255;
 const MAX_DESCRIPTION_LENGTH: usize = 32;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-struct RelayContext(String);
-
-impl TryFrom<String> for RelayContext {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if !value.starts_with(REQUIRED_CONTEXT_PREFIX) {
-            return Err(format!(
-                "context needs to start with {REQUIRED_CONTEXT_PREFIX}"
-            ));
-        }
-        if value.len() > MAX_CONTEXT_LENGTH {
-            return Err(format!("should be at most {MAX_CONTEXT_LENGTH}"));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl From<RelayContext> for String {
-    fn from(value: RelayContext) -> Self {
-        value.0.to_string()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-struct RelayDescription(String);
-
-impl TryFrom<String> for RelayDescription {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() > MAX_DESCRIPTION_LENGTH {
-            return Err(format!("should be at most {MAX_DESCRIPTION_LENGTH}"));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl From<RelayDescription> for String {
-    fn from(value: RelayDescription) -> Self {
-        value.0.to_string()
-    }
-}
-
-#[cfg_attr(test, derive(Serialize))]
-#[derive(Debug, Deserialize)]
-pub(crate) struct RelayPayload {
-    sealed: String,
-    state: ForgejoCommitStatusState,
-    context: RelayContext,
-    description: RelayDescription,
-}
-
 #[derive(Debug, Serialize)]
-struct ForgejoRepoCreateStatus {
+pub(crate) struct ForgejoCommitStatus {
     context: String,
     description: String,
     state: ForgejoCommitStatusState,
     target_url: String,
 }
 
+fn truncate_to_boundary(s: &mut String, len: usize) {
+    s.truncate(s.floor_char_boundary(len));
+}
+
+impl ForgejoCommitStatus {
+    pub(crate) fn new(
+        mut context: String,
+        mut description: String,
+        state: ForgejoCommitStatusState,
+        target_url: String,
+    ) -> Self {
+        truncate_to_boundary(&mut context, MAX_CONTEXT_LENGTH);
+        truncate_to_boundary(&mut description, MAX_DESCRIPTION_LENGTH);
+        Self {
+            context,
+            description,
+            state,
+            target_url,
+        }
+    }
+}
+
 pub(crate) async fn relay(
-    payload: RelayPayload,
-    claims: github::OidcClaims,
-    identities: &[Identity],
+    target: &SealedTarget,
+    commit_sha: &str,
+    status: &ForgejoCommitStatus,
     http_client: &reqwest::Client,
 ) -> AppResult<()> {
-    let sealed = SealedPayload::parse(payload.sealed, identities)
-        .map_err(|_| AppError::BadRequest("invalid sealed".to_owned()))?
-        .target;
-    sealed.verify(claims.repository_id())?;
-
-    let github_run_url = claims.run_url();
-    let forgejo_status_api = sealed.forgejo_status_api(claims.sha());
-    let body = ForgejoRepoCreateStatus {
-        context: payload.context.0,
-        description: payload.description.0,
-        state: payload.state,
-        target_url: github_run_url,
-    };
     let response = http_client
-        .post(forgejo_status_api)
-        .bearer_auth(sealed.forgejo_token())
-        .json(&body)
+        .post(target.forgejo_status_api(commit_sha))
+        .bearer_auth(target.forgejo_token())
+        .json(&status)
         .send()
         .await
         .map_err(|e| AppError::BadGateway(format!("{:#}", anyhow::Error::from(e))))?
