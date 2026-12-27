@@ -2,6 +2,7 @@
 name = "ci-status-relay"
 version = "0.3.0"
 edition = "2024"
+repository = "https://codeberg.org/sunoru/ci-status-relay"
 
 [dependencies]
 anyhow = "1.0.105"
