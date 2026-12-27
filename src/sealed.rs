@@ -356,13 +356,13 @@ pub(crate) mod tests {
 
     #[test]
     fn seal_parse() {
-        let (id1, _) = SealingKey::generate();
-        let (id2, _) = SealingKey::generate();
+        let (key1, _) = SealingKey::generate();
+        let (key2, _) = SealingKey::generate();
         let payload = SealedPayload::new(SealedTarget::mock());
         let original_secret = payload.webhook_secret().expose_secret().to_owned();
-        let sealed = payload.seal(&id1).expect("sealed");
+        let sealed = payload.seal(&key1).expect("sealed");
 
-        let decrypted = SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id1))
+        let decrypted = SealedPayload::parse(sealed.clone(), std::slice::from_ref(&key1))
             .expect("decrypt for self");
         assert_eq!(decrypted.webhook_secret.0.expose_secret(), original_secret);
         assert_eq!(
@@ -370,12 +370,12 @@ pub(crate) mod tests {
             MOCK_FORGEJO_TOKEN
         );
         assert!(
-            SealedPayload::parse(sealed.clone(), std::slice::from_ref(&id2)).is_err(),
-            "no identity"
+            SealedPayload::parse(sealed.clone(), std::slice::from_ref(&key2)).is_err(),
+            "no key"
         );
         assert!(
-            SealedPayload::parse(sealed.clone(), &[id1, id2]).is_ok(),
-            "old identity"
+            SealedPayload::parse(sealed.clone(), &[key1, key2]).is_ok(),
+            "old key"
         );
     }
 

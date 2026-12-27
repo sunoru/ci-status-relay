@@ -20,6 +20,9 @@ pub(crate) struct AppState {
 
 impl AppState {
     pub(crate) fn new(keys: Vec<SealingKey>, http_client: reqwest::Client) -> anyhow::Result<Self> {
+        if keys.is_empty() {
+            return Err(anyhow!("No key found in keys file"));
+        }
         Ok(Self { keys, http_client })
     }
 
